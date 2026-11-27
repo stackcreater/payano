@@ -1198,7 +1198,7 @@ class _StudentVerificationScreenState
             'Unlock offers, rewards, and features available only to verified students.', isDark),
         const SizedBox(height: 32),
         AppButton(
-          text: isDriver ? 'Continue to License & Vehicle Verification →' : 'Go to Passenger Dashboard →',
+          text: isDriver ? 'Continue to License & Vehicle Verification →' : 'Go to payani Dashboard →',
           onPressed: _finishVerification,
           icon: Icons.arrow_forward,
         ),

@@ -18,6 +18,7 @@ import '../features/ride/presentation/ride_complete_screen.dart';
 import '../features/ride/presentation/ride_details_screen.dart';
 import '../features/ride/presentation/payment_processing_screen.dart';
 import '../features/ride/presentation/payment_complete_screen.dart';
+import '../features/ride/presentation/rider_payment_screen.dart';
 import '../features/driver/presentation/driver_home_screen.dart';
 import '../features/driver/presentation/driver_onboarding_screen.dart';
 import '../features/driver/presentation/driver_earnings_screen.dart';
@@ -25,6 +26,8 @@ import '../features/driver/presentation/driver_rides_screen.dart';
 import '../features/driver/presentation/driver_profile_screen.dart';
 import '../features/driver/presentation/driver_documents_screen.dart';
 import '../features/driver/presentation/driver_settings_screen.dart';
+import '../features/driver/presentation/captain_upi_registration_screen.dart';
+import '../features/driver/presentation/captain_ride_payment_screen.dart';
 import '../features/wallet/presentation/wallet_screen.dart';
 import '../features/wallet/presentation/payment_method_screen.dart';
 import '../features/wallet/presentation/add_card_screen.dart';
@@ -114,12 +117,50 @@ class AppRouter {
         builder: (context, state) => const PaymentCompleteScreen(),
       ),
       GoRoute(
+        path: '/rider/payment',
+        builder: (context, state) {
+          final extra = state.extra as Map<String, dynamic>? ?? {};
+          final rideId = extra['rideId']?.toString() ?? 'ride_current';
+          final driverName = extra['driverName']?.toString() ?? 'Payano Captain';
+          final driverUpiId = extra['driverUpiId']?.toString() ?? 'captain@oksbi';
+          final fareAmount = (extra['fareAmount'] as num?)?.toDouble() ?? 85.00;
+          final upiUri = extra['upiUri']?.toString();
+          return RiderPaymentScreen(
+            rideId: rideId,
+            driverName: driverName,
+            driverUpiId: driverUpiId,
+            fareAmount: fareAmount,
+            upiUri: upiUri,
+          );
+        },
+      ),
+      GoRoute(
         path: '/driver/home',
         builder: (context, state) => const DriverHomeScreen(),
       ),
       GoRoute(
         path: '/driver/onboarding',
         builder: (context, state) => const DriverOnboardingScreen(),
+      ),
+      GoRoute(
+        path: '/driver/upi-registration',
+        builder: (context, state) => const CaptainUpiRegistrationScreen(),
+      ),
+      GoRoute(
+        path: '/driver/ride-payment',
+        builder: (context, state) {
+          final extra = state.extra as Map<String, dynamic>? ?? {};
+          final rideId = extra['rideId']?.toString() ?? 'ride_active';
+          final fare = (extra['fare'] as num?)?.toDouble() ?? 85.00;
+          final upiUri = extra['upiUri']?.toString();
+          final riderName = extra['riderName']?.toString();
+          return CaptainRidePaymentScreen(
+            rideId: rideId,
+            fare: fare,
+            upiUri: upiUri,
+            riderName: riderName,
+          );
+        },
       ),
       GoRoute(
         path: '/driver/documents',

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:payano_mobile/core/services/map_service.dart';
 import 'package:payano_mobile/core/widgets/payano_avatar.dart';
 

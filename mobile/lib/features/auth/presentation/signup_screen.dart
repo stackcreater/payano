@@ -266,7 +266,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
 
               const SizedBox(height: 24),
 
-              // ── Role toggle (Passenger / Driver) ──
+              // ── Role toggle (payani / paakan) ──
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Container(
@@ -277,8 +277,8 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                   ),
                   child: Row(
                     children: [
-                      _roleTab('Passenger', UserRole.rider),
-                      _roleTab('Driver', UserRole.driver),
+                      _roleTab('payani', UserRole.rider),
+                      _roleTab('paakan', UserRole.driver),
                     ],
                   ),
                 ),
@@ -479,8 +479,8 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                       Expanded(
                         child: Text(
                           _selectedRole == UserRole.driver
-                              ? 'Driver: Student ID + License & Vehicle verification required'
-                              : 'Passenger: Student ID verification required',
+                              ? 'paakan: Student ID + License & Vehicle verification required'
+                              : 'payani: Student ID verification required',
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,

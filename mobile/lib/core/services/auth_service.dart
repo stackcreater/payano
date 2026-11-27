@@ -241,6 +241,11 @@ class AuthService {
         final data = doc.data();
         final uid = doc.id;
 
+        final storedPassword = data['password']?.toString();
+        if (storedPassword != null && storedPassword.isNotEmpty && storedPassword != password) {
+          throw Exception('Invalid password. Please try again.');
+        }
+
         const storage = FlutterSecureStorage();
         await storage.write(key: 'jwt_token', value: 'payano_jwt_${DateTime.now().millisecondsSinceEpoch}');
         await storage.write(key: 'user_uid', value: uid);
@@ -256,13 +261,17 @@ class AuthService {
           rating: (data['rating'] as num?)?.toDouble() ?? (role == UserRole.driver ? 4.8 : 5.0),
           walletBalance: (data['walletBalance'] ?? data['todayEarnings'] as num?)?.toDouble() ?? (role == UserRole.driver ? 0.0 : 250.0),
           verificationStatus: data['verificationStatus'] ?? (role == UserRole.driver ? 'pending' : 'verified'),
-          studentVerificationStatus: data['studentVerificationStatus'] ?? 'verified',
+          studentVerificationStatus: data['studentVerificationStatus'] ?? 'unverified',
         );
 
         _authStateController.add(_currentUser);
         return _currentUser!;
       }
-    } catch (_) {}
+    } catch (e) {
+      if (e.toString().toLowerCase().contains('invalid password')) {
+        rethrow;
+      }
+    }
 
     // 3. Fallback: create record directly in Cloud Firestore
     return await directSignup(
@@ -348,6 +357,7 @@ class AuthService {
           'name': effectiveName,
           'phone': effectivePhone,
           'email': effectiveEmail,
+          'password': password,
           'role': 'driver',
           'isOnline': true,
           'isAvailable': true,
@@ -376,12 +386,13 @@ class AuthService {
           'name': effectiveName,
           'phone': effectivePhone,
           'email': effectiveEmail,
+          'password': password,
           'role': 'rider',
           'rating': 5.0,
           'walletBalance': 250.0,
           'savedLocations': [],
           'verificationStatus': 'verified',
-          'studentVerificationStatus': 'verified',
+          'studentVerificationStatus': 'unverified',
           'profileSetupCompleted': false,
           'createdAt': now,
           'updatedAt': now,
@@ -415,7 +426,7 @@ class AuthService {
       rating: role == UserRole.driver ? 4.8 : 5.0,
       walletBalance: role == UserRole.driver ? 0.0 : 250.0,
       verificationStatus: role == UserRole.driver ? 'pending' : 'verified',
-      studentVerificationStatus: role == UserRole.driver ? 'unverified' : 'verified',
+      studentVerificationStatus: 'unverified',
       profileSetupCompleted: false,
     );
 

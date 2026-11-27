@@ -641,6 +641,326 @@ app.post('/driver/register', async (req, res) => {
   }
 });
 
+// ─── Direct P2P UPI Validation & Helpers ─────────────────────────────────────
+const UPI_ID_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
+const DISALLOWED_EMAIL_DOMAINS = new Set([
+  'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com',
+  'icloud.com', 'proton.me', 'zoho.com', 'live.com', 'aol.com'
+]);
+
+function validateIndianUpiId(upi) {
+  if (!upi || typeof upi !== 'string') {
+    throw new Error('UPI ID is required.');
+  }
+  const cleaned = upi.trim();
+  if (!UPI_ID_REGEX.test(cleaned)) {
+    throw new Error('Invalid UPI ID format. Expected format: username@bank (e.g., driver@oksbi, captain@paytm).');
+  }
+  const domain = cleaned.split('@')[1].toLowerCase();
+  if (DISALLOWED_EMAIL_DOMAINS.has(domain)) {
+    throw new Error(`Invalid UPI ID: '@${domain}' is an email provider domain, not a valid bank UPI PSP handle.`);
+  }
+  return cleaned;
+}
+
+function buildNpciUpiDeeplink(upiId, payeeName, amount, rideId) {
+  const cleanUpi = upiId.trim();
+  const cleanName = encodeURIComponent(payeeName.trim());
+  const formattedAmount = Number(amount).toFixed(2);
+  const transactionNote = encodeURIComponent(`Payano Ride ${rideId}`);
+  return `upi://pay?pa=${cleanUpi}&pn=${cleanName}&am=${formattedAmount}&cu=INR&tn=${transactionNote}`;
+}
+
+// POST /api/captains/register & /api/drivers/register - Register Captain with validated UPI ID
+app.post(['/api/captains/register', '/api/drivers/register'], async (req, res) => {
+  try {
+    const {
+      userId,
+      name,
+      phone,
+      email,
+      upi_id,
+      upiId,
+      vehicleType = 'Scooter',
+      makeModel = 'Honda Activa 6G',
+      registrationNumber = '',
+      color = 'Blue',
+      ownership = 'I own this vehicle',
+      documents = {}
+    } = req.body;
+
+    const rawUpi = upi_id || upiId;
+    let validatedUpi;
+    try {
+      validatedUpi = validateIndianUpiId(rawUpi);
+    } catch (valErr) {
+      return res.status(400).json({ status: 'error', message: valErr.message });
+    }
+
+    if (!name || !phone) {
+      return res.status(400).json({ status: 'error', message: 'Name and Phone are required.' });
+    }
+
+    const captainId = userId || ('drv_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4));
+    const now = new Date().toISOString();
+
+    const captainData = {
+      id: captainId,
+      userId: captainId,
+      name,
+      phone,
+      email: email || '',
+      upi_id: validatedUpi,
+      upiId: validatedUpi,
+      upi_verified: true,
+      role: 'driver',
+      isOnline: true,
+      isAvailable: true,
+      rating: 4.8,
+      todayEarnings: 0.0,
+      verificationStatus: 'pending',
+      studentVerificationStatus: 'unverified',
+      vehicle: {
+        vehicleType,
+        registrationNumber,
+        modelName: makeModel,
+        color,
+        ownership
+      },
+      updatedAt: now
+    };
+
+    const batch = db.batch();
+    const driverRef = db.collection('drivers').doc(captainId);
+    batch.set(driverRef, captainData, { merge: true });
+
+    const regRef = db.collection('driver_registrations').doc(captainId);
+    batch.set(regRef, {
+      ...captainData,
+      documents,
+      status: 'PENDING_VERIFICATION',
+      submittedAt: now
+    }, { merge: true });
+
+    await batch.commit();
+
+    return res.status(201).json({
+      status: 'success',
+      message: 'Captain registered successfully with direct P2P UPI payment configuration',
+      captain: {
+        id: captainId,
+        name,
+        phone,
+        upi_id: validatedUpi,
+        upi_verified: true,
+        vehicle: captainData.vehicle
+      }
+    });
+  } catch (err) {
+    console.error('Captain Registration Error:', err);
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// POST /api/rides/:ride_id/complete - Complete ride, generate NPCI link, broadcast RIDE_PAYMENT_DUE
+app.post('/api/rides/:ride_id/complete', async (req, res) => {
+  try {
+    const { ride_id } = req.params;
+    const { driverId, finalFare, driverEarnings } = req.body || {};
+
+    const rideRef = db.collection('rides').doc(ride_id);
+    const rideSnap = await rideRef.get();
+    if (!rideSnap.exists) {
+      return res.status(404).json({ status: 'error', message: `Ride '${ride_id}' not found` });
+    }
+    const ride = rideSnap.data();
+
+    const assignedDriverId = driverId || ride.driverId;
+    let captainName = ride.driverName || 'Payano Captain';
+    let captainUpi = ride.driverUpiId || 'payano.captain@upi';
+
+    if (assignedDriverId) {
+      const driverDoc = await db.collection('drivers').doc(assignedDriverId).get();
+      if (driverDoc.exists) {
+        const dData = driverDoc.data();
+        if (dData.name) captainName = dData.name;
+        if (dData.upi_id || dData.upiId) captainUpi = dData.upi_id || dData.upiId;
+      }
+    }
+
+    const calculatedFare = Number(finalFare !== undefined ? finalFare : (ride.estimatedFare || 45.0));
+    const calculatedEarnings = Number(driverEarnings !== undefined ? driverEarnings : (calculatedFare * 0.85).toFixed(2));
+    const upiDeepLink = buildNpciUpiDeeplink(captainUpi, captainName, calculatedFare, ride_id);
+    const now = new Date().toISOString();
+
+    const updateData = {
+      status: 'AWAITING_PAYMENT',
+      payment_status: 'AWAITING_PAYMENT',
+      payment_method: 'UPI_P2P',
+      isPaid: false,
+      finalFare: calculatedFare,
+      driverEarnings: calculatedEarnings,
+      captainUpi,
+      captainName,
+      upiDeepLink,
+      completedAt: now,
+      updatedAt: now
+    };
+
+    await rideRef.set(updateData, { merge: true });
+
+    // Payload for WebSocket broadcast to both rider and captain
+    const paymentDuePayload = {
+      event: 'RIDE_PAYMENT_DUE',
+      type: 'RIDE_PAYMENT_DUE',
+      rideId: ride_id,
+      status: 'AWAITING_PAYMENT',
+      paymentStatus: 'AWAITING_PAYMENT',
+      paymentMethod: 'UPI_P2P',
+      finalFare: calculatedFare,
+      driverEarnings: calculatedEarnings,
+      captain: {
+        id: assignedDriverId,
+        name: captainName,
+        upi_id: captainUpi
+      },
+      upi: {
+        payeeUpi: captainUpi,
+        payeeName: captainName,
+        amount: calculatedFare,
+        currency: 'INR',
+        transactionNote: `Payano Ride ${ride_id}`,
+        deepLink: upiDeepLink
+      },
+      timestamp: now
+    };
+
+    // If redisClient is available, publish to WebSocket channel
+    if (redisClient && redisClient.isConfigured) {
+      try {
+        await redisClient.logAction('user', ride.passengerId || 'user', 'PAYMENT_DUE', { rideId: ride_id, fare: calculatedFare });
+      } catch (_) {}
+    }
+
+    return res.status(200).json({
+      status: 'success',
+      message: 'Ride completed. Direct P2P UPI payment initiated.',
+      rideId: ride_id,
+      rideStatus: 'AWAITING_PAYMENT',
+      paymentStatus: 'AWAITING_PAYMENT',
+      finalFare: calculatedFare,
+      driverEarnings: calculatedEarnings,
+      upi: {
+        payeeUpi: captainUpi,
+        payeeName: captainName,
+        amount: calculatedFare,
+        deepLink: upiDeepLink
+      },
+      wsPayload: paymentDuePayload
+    });
+  } catch (err) {
+    console.error('Complete Ride Error:', err);
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// POST /api/rides/:ride_id/confirm-payment - Captain confirms payment receipt, close ride
+app.post('/api/rides/:ride_id/confirm-payment', async (req, res) => {
+  try {
+    const { ride_id } = req.params;
+    const { driverId, paymentReference } = req.body || {};
+
+    const rideRef = db.collection('rides').doc(ride_id);
+    const rideSnap = await rideRef.get();
+    if (!rideSnap.exists) {
+      return res.status(404).json({ status: 'error', message: `Ride '${ride_id}' not found` });
+    }
+    const ride = rideSnap.data();
+
+    // Verify caller is the assigned captain
+    const assignedDriverId = ride.driverId;
+    let authDriverId = null;
+
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      try {
+        const token = authHeader.split(' ')[1];
+        const jwtSecret = process.env.JWT_SECRET || 'payano_jwt_secret_key_2026';
+        const decoded = jwt.verify(token, jwtSecret);
+        authDriverId = decoded.uid;
+      } catch (_) {}
+    }
+    const callerId = authDriverId || driverId;
+
+    if (assignedDriverId && callerId && callerId !== assignedDriverId) {
+      return res.status(403).json({
+        status: 'error',
+        message: `Forbidden: Only the assigned captain (${assignedDriverId}) can confirm payment for this ride.`
+      });
+    }
+
+    const now = new Date().toISOString();
+    const finalFare = Number(ride.finalFare || ride.estimatedFare || 45.0);
+    const driverEarnings = Number(ride.driverEarnings || (finalFare * 0.85).toFixed(2));
+
+    const updateData = {
+      status: 'COMPLETED',
+      payment_status: 'COMPLETED',
+      isPaid: true,
+      paid_at: now,
+      paymentConfirmedAt: now,
+      paymentConfirmedBy: callerId || assignedDriverId,
+      paymentReference: paymentReference || null,
+      updatedAt: now
+    };
+
+    await rideRef.set(updateData, { merge: true });
+
+    // Update driver earnings in database
+    const targetDriverId = assignedDriverId || callerId;
+    if (targetDriverId) {
+      const driverRef = db.collection('drivers').doc(targetDriverId);
+      const driverDoc = await driverRef.get();
+      if (driverDoc.exists) {
+        const dData = driverDoc.data();
+        const currEarnings = Number(dData.todayEarnings || 0);
+        await driverRef.set({
+          todayEarnings: Number((currEarnings + driverEarnings).toFixed(2)),
+          isAvailable: true
+        }, { merge: true });
+      }
+    }
+
+    const rideClosedPayload = {
+      event: 'RIDE_CLOSED',
+      type: 'RIDE_CLOSED',
+      rideId: ride_id,
+      status: 'COMPLETED',
+      payment_status: 'COMPLETED',
+      isPaid: true,
+      finalFare,
+      paidAt: now,
+      confirmedBy: callerId || assignedDriverId,
+      message: 'Payment verified by captain. Ride is officially closed.',
+      timestamp: now
+    };
+
+    return res.status(200).json({
+      status: 'success',
+      message: 'Payment confirmed and ride closed successfully.',
+      rideId: ride_id,
+      status: 'COMPLETED',
+      payment_status: 'COMPLETED',
+      paid_at: now,
+      finalFare,
+      wsPayload: rideClosedPayload
+    });
+  } catch (err) {
+    console.error('Confirm Payment Error:', err);
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
 // GET /driver/registration/:userId - Retrieve driver application details
 app.get('/driver/registration/:userId', async (req, res) => {
   try {

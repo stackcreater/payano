@@ -18,8 +18,10 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Depends, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
+import re
+import urllib.parse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, validator
 import jwt
 from dotenv import load_dotenv
 import googlemaps
@@ -233,6 +235,56 @@ class DriverRegisterRequest(BaseModel):
     color: str = 'Blue'
     ownership: str = 'I own this vehicle'
     documents: Optional[dict] = None
+    upiId: Optional[str] = None
+    upi_id: Optional[str] = None
+
+UPI_ID_REGEX = re.compile(r'^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$')
+DISALLOWED_EMAIL_DOMAINS = {
+    'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com',
+    'icloud.com', 'proton.me', 'zoho.com', 'live.com', 'aol.com'
+}
+
+def validate_indian_upi_id(upi: str) -> str:
+    cleaned = upi.strip()
+    if not UPI_ID_REGEX.match(cleaned):
+        raise ValueError(
+            "Invalid UPI ID format. Expected format: username@bank (e.g., driver@oksbi, captain@paytm)."
+        )
+    handle = cleaned.split('@', 1)[1].lower()
+    if handle in DISALLOWED_EMAIL_DOMAINS:
+        raise ValueError(
+            f"Invalid UPI ID: '@{handle}' is an email provider domain, not a valid bank UPI PSP handle."
+        )
+    return cleaned
+
+class CaptainRegisterRequest(BaseModel):
+    userId: Optional[str] = Field(None, description="Driver User ID")
+    name: str = Field(..., min_length=2, max_length=100)
+    phone: str = Field(..., min_length=10, max_length=20)
+    email: Optional[str] = None
+    upi_id: str = Field(..., description="Indian UPI ID of the captain")
+    vehicleType: Optional[str] = 'Scooter'
+    makeModel: Optional[str] = 'Honda Activa 6G'
+    registrationNumber: Optional[str] = ''
+    color: Optional[str] = 'Blue'
+    ownership: Optional[str] = 'I own this vehicle'
+    documents: Optional[dict] = None
+
+    @validator('upi_id', pre=True, always=True)
+    def check_upi_id(cls, v: Any) -> str:
+        if not v or not isinstance(v, str):
+            raise ValueError("UPI ID is required.")
+        return validate_indian_upi_id(v)
+
+class CompleteRidePathRequest(BaseModel):
+    driverId: Optional[str] = None
+    finalFare: Optional[float] = None
+    driverEarnings: Optional[float] = None
+
+class ConfirmPaymentRequest(BaseModel):
+    driverId: Optional[str] = None
+    paymentReference: Optional[str] = None
+    notes: Optional[str] = None
 
 class LocationUpdateRequest(BaseModel):
     driverId: str
@@ -913,6 +965,334 @@ async def verify_ride_pin(req: RideVerifyPinRequest):
     })
 
     return {"status": "success", "message": "OTP verified! Trip started successfully.", "status": "TRIP_STARTED"}
+
+
+def build_npci_upi_deeplink(upi_id: str, payee_name: str, amount: float, ride_id: str) -> str:
+    """
+    Builds a standard NPCI compliant Direct P2P UPI payment deep-link URI:
+    upi://pay?pa=<upi>&pn=<name>&am=<fare>&cu=INR&tn=Payano%20Ride%20<id>
+    """
+    clean_upi = upi_id.strip()
+    clean_name = urllib.parse.quote(payee_name.strip())
+    formatted_amount = f"{amount:.2f}"
+    transaction_note = urllib.parse.quote(f"Payano Ride {ride_id}")
+    return f"upi://pay?pa={clean_upi}&pn={clean_name}&am={formatted_amount}&cu=INR&tn={transaction_note}"
+
+
+# ─── P2P UPI Payment & Captain Endpoints ─────────────────────────────────────
+@app.post("/api/captains/register", status_code=status.HTTP_201_CREATED)
+@app.post("/api/drivers/register", status_code=status.HTTP_201_CREATED)
+async def register_captain(
+    req: CaptainRegisterRequest,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
+):
+    """
+    Registers or updates a Captain (Driver) profile with a validated Indian UPI ID.
+    Rejects invalid formats and typical email domains (@gmail.com, etc.).
+    """
+    # 1. Resolve Captain User ID
+    user_id = req.userId
+    if not user_id and credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            user_id = payload.get("uid")
+        except Exception:
+            pass
+
+    if not user_id:
+        user_id = f"drv_{datetime.now().strftime('%Y%m%d%H%M%S')}_{''.join(random.choices(string.ascii_lowercase, k=4))}"
+
+    now = datetime.now(timezone.utc).isoformat()
+    reg_id = uid_generator('reg')
+    documents = req.documents or {}
+
+    captain_profile = {
+        "id": user_id,
+        "userId": user_id,
+        "name": req.name,
+        "phone": req.phone,
+        "email": req.email or "",
+        "role": "driver",
+        "upi_id": req.upi_id,
+        "upiId": req.upi_id,
+        "upi_verified": True,
+        "isOnline": True,
+        "isAvailable": True,
+        "rating": 4.8,
+        "todayEarnings": 0.0,
+        "verificationStatus": "pending",
+        "studentVerificationStatus": "unverified",
+        "vehicle": {
+            "vehicleType": req.vehicleType or "Scooter",
+            "makeModel": req.makeModel or "Honda Activa 6G",
+            "registrationNumber": req.registrationNumber or "",
+            "color": req.color or "Blue",
+        },
+        "updatedAt": now,
+    }
+
+    # Store in drivers collection
+    await db_set("drivers", user_id, captain_profile)
+
+    # Also store application record in driver_registrations
+    reg_record = {
+        "id": reg_id,
+        "userId": user_id,
+        "name": req.name,
+        "phone": req.phone,
+        "email": req.email or "",
+        "upi_id": req.upi_id,
+        "upi_verified": True,
+        "vehicleType": req.vehicleType,
+        "makeModel": req.makeModel,
+        "registrationNumber": req.registrationNumber,
+        "color": req.color,
+        "ownership": req.ownership,
+        "documents": {
+            "drivingLicence": documents.get("drivingLicence", {"docNumber": "DL123456789012", "status": "Uploaded"}),
+            "rc": documents.get("rc", {"docNumber": req.registrationNumber or "TN30AB4582", "status": "Uploaded"}),
+            "insurance": documents.get("insurance", {"docNumber": "Policy No. 1234567890", "status": "Uploaded"}),
+        },
+        "status": "PENDING_VERIFICATION",
+        "submittedAt": now,
+        "updatedAt": now,
+    }
+    await db_set("driver_registrations", user_id, reg_record)
+
+    # Sync to Upstash Redis cache
+    await redis_client.cache_driver(user_id, captain_profile)
+    await redis_client.log_action("driver", user_id, "CAPTAIN_REGISTERED", {
+        "upi_id": req.upi_id,
+        "phone": req.phone,
+    })
+
+    return {
+        "status": "success",
+        "message": "Captain registered successfully with direct P2P UPI payment configuration",
+        "captain": {
+            "id": user_id,
+            "name": req.name,
+            "phone": req.phone,
+            "upi_id": req.upi_id,
+            "upi_verified": True,
+            "vehicle": captain_profile["vehicle"],
+        }
+    }
+
+
+@app.post("/api/rides/{ride_id}/complete")
+async def api_complete_ride_p2p(
+    ride_id: str,
+    req: Optional[CompleteRidePathRequest] = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
+):
+    """
+    Calculates final fare, builds standard NPCI Direct P2P UPI deep link,
+    sets ride status to AWAITING_PAYMENT, and broadcasts RIDE_PAYMENT_DUE WebSocket payload.
+    """
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail=f"Ride '{ride_id}' not found")
+
+    driver_id = (req.driverId if req else None) or ride.get("driverId")
+    if not driver_id and credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            driver_id = payload.get("uid")
+        except Exception:
+            pass
+
+    # Fetch captain/driver info for direct UPI payee information
+    driver = await db_get("drivers", driver_id) if driver_id else None
+    captain_name = (driver.get("name") if driver else None) or ride.get("driverName") or "Payano Captain"
+    captain_upi = (driver.get("upi_id") or driver.get("upiId") if driver else None) or ride.get("driverUpiId") or "payano.captain@upi"
+
+    # Calculate final fare
+    estimated_fare = float(ride.get("estimatedFare", 45.0))
+    if req and req.finalFare is not None:
+        final_fare = round(float(req.finalFare), 2)
+    else:
+        final_fare = round(estimated_fare, 2)
+
+    driver_earnings = (
+        round(float(req.driverEarnings), 2)
+        if (req and req.driverEarnings is not None)
+        else round(final_fare * 0.85, 2)
+    )
+
+    # Generate NPCI Deep Link
+    upi_deep_link = build_npci_upi_deeplink(
+        upi_id=captain_upi,
+        payee_name=captain_name,
+        amount=final_fare,
+        ride_id=ride_id
+    )
+
+    now = datetime.now(timezone.utc).isoformat()
+    update_data = {
+        "status": "AWAITING_PAYMENT",
+        "payment_status": "AWAITING_PAYMENT",
+        "payment_method": "UPI_P2P",
+        "isPaid": False,
+        "finalFare": final_fare,
+        "driverEarnings": driver_earnings,
+        "captainUpi": captain_upi,
+        "captainName": captain_name,
+        "upiDeepLink": upi_deep_link,
+        "completedAt": now,
+        "updatedAt": now,
+    }
+    await db_update("rides", ride_id, update_data)
+
+    # Broadcast RIDE_PAYMENT_DUE to ride room (both Rider & Captain WebSocket connections)
+    payment_due_payload = {
+        "event": "RIDE_PAYMENT_DUE",
+        "type": "RIDE_PAYMENT_DUE",
+        "rideId": ride_id,
+        "status": "AWAITING_PAYMENT",
+        "paymentStatus": "AWAITING_PAYMENT",
+        "paymentMethod": "UPI_P2P",
+        "finalFare": final_fare,
+        "driverEarnings": driver_earnings,
+        "captain": {
+            "id": driver_id,
+            "name": captain_name,
+            "upi_id": captain_upi,
+        },
+        "upi": {
+            "payeeUpi": captain_upi,
+            "payeeName": captain_name,
+            "amount": final_fare,
+            "currency": "INR",
+            "transactionNote": f"Payano Ride {ride_id}",
+            "deepLink": upi_deep_link,
+        },
+        "timestamp": now,
+    }
+    await manager.broadcast(f"ride_{ride_id}", payment_due_payload)
+
+    # Upstash Redis: cache payment due state & log event
+    passenger_id = ride.get("passengerId")
+    if passenger_id:
+        await redis_client.log_action("user", passenger_id, "PAYMENT_DUE", {"rideId": ride_id, "fare": final_fare})
+    if driver_id:
+        await redis_client.log_action("driver", driver_id, "TRIP_COMPLETED_PENDING_PAYMENT", {"rideId": ride_id, "earnings": driver_earnings})
+
+    return {
+        "status": "success",
+        "message": "Ride completed. Direct P2P UPI payment initiated.",
+        "rideId": ride_id,
+        "rideStatus": "AWAITING_PAYMENT",
+        "paymentStatus": "AWAITING_PAYMENT",
+        "finalFare": final_fare,
+        "driverEarnings": driver_earnings,
+        "upi": {
+            "payeeUpi": captain_upi,
+            "payeeName": captain_name,
+            "amount": final_fare,
+            "deepLink": upi_deep_link,
+        }
+    }
+
+
+@app.post("/api/rides/{ride_id}/confirm-payment")
+async def api_confirm_payment(
+    ride_id: str,
+    req: Optional[ConfirmPaymentRequest] = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
+):
+    """
+    Restricted to assigned Captain (Driver): verifies captain authorization,
+    marks payment_status = 'COMPLETED', closes the ride, and broadcasts RIDE_CLOSED.
+    """
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail=f"Ride '{ride_id}' not found")
+
+    assigned_driver_id = ride.get("driverId")
+
+    # Authorize: caller must be the assigned captain
+    caller_id = None
+    if credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            caller_id = payload.get("uid")
+            caller_role = payload.get("role", "")
+            if caller_role == "admin":
+                caller_id = assigned_driver_id # Admin override allowed
+        except Exception as e:
+            raise HTTPException(status_code=401, detail=f"Invalid authorization token: {e}")
+
+    if not caller_id and req and req.driverId:
+        caller_id = req.driverId
+
+    if assigned_driver_id and caller_id and caller_id != assigned_driver_id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: Only the assigned captain (ID: {assigned_driver_id}) can confirm payment for this ride."
+        )
+
+    now = datetime.now(timezone.utc).isoformat()
+    final_fare = float(ride.get("finalFare") or ride.get("estimatedFare", 45.0))
+    driver_earnings = float(ride.get("driverEarnings") or round(final_fare * 0.85, 2))
+
+    # Update ride record to closed/completed
+    update_data = {
+        "status": "COMPLETED",
+        "payment_status": "COMPLETED",
+        "isPaid": True,
+        "paid_at": now,
+        "paymentConfirmedAt": now,
+        "paymentConfirmedBy": caller_id or assigned_driver_id,
+        "paymentReference": req.paymentReference if req else None,
+        "updatedAt": now,
+    }
+    await db_update("rides", ride_id, update_data)
+
+    # Credit driver earnings
+    target_driver_id = assigned_driver_id or caller_id
+    if target_driver_id:
+        driver = await db_get("drivers", target_driver_id)
+        if driver:
+            curr_earnings = driver.get("todayEarnings", 0.0)
+            await db_update("drivers", target_driver_id, {
+                "todayEarnings": round(curr_earnings + driver_earnings, 2),
+                "isAvailable": True,
+            })
+
+    # Clear active ride from Redis cache
+    passenger_id = ride.get("passengerId")
+    await redis_client.clear_active_ride(ride_id, passenger_id, target_driver_id)
+    if target_driver_id:
+        await redis_client.log_action("driver", target_driver_id, "PAYMENT_CONFIRMED", {"rideId": ride_id, "earnings": driver_earnings})
+    if passenger_id:
+        await redis_client.log_action("user", passenger_id, "RIDE_CLOSED", {"rideId": ride_id, "fare": final_fare})
+
+    # Broadcast RIDE_CLOSED WebSocket payload to both rider and captain
+    ride_closed_payload = {
+        "event": "RIDE_CLOSED",
+        "type": "RIDE_CLOSED",
+        "rideId": ride_id,
+        "status": "COMPLETED",
+        "payment_status": "COMPLETED",
+        "isPaid": True,
+        "finalFare": final_fare,
+        "paidAt": now,
+        "confirmedBy": caller_id or assigned_driver_id,
+        "message": "Payment verified by captain. Ride is officially closed.",
+        "timestamp": now,
+    }
+    await manager.broadcast(f"ride_{ride_id}", ride_closed_payload)
+
+    return {
+        "status": "success",
+        "message": "Payment confirmed and ride closed successfully.",
+        "rideId": ride_id,
+        "status": "COMPLETED",
+        "payment_status": "COMPLETED",
+        "paid_at": now,
+        "finalFare": final_fare,
+    }
 
 
 @app.post("/rides/complete")

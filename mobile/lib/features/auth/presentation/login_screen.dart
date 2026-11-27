@@ -94,7 +94,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         );
       } catch (e) {
         final errStr = e.toString().toLowerCase();
-        if (errStr.contains('invalid password') || errStr.contains('401')) {
+        if (errStr.contains('invalid password') ||
+            errStr.contains('invalid credentials') ||
+            errStr.contains('verify your password') ||
+            errStr.contains('401')) {
           throw Exception('Invalid password. Please try again.');
         }
 
@@ -103,6 +106,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           username: identifier.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '').toLowerCase(),
           name: identifier,
           phone: identifier.contains('@') ? '+919876543210' : (identifier.length >= 10 ? identifier : '+91$identifier'),
+          email: identifier.contains('@') ? identifier : '',
           password: password,
           role: _selectedRole,
         );
@@ -224,20 +228,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    // Right: Illustration circle
+                    // Right: Illustration
                     Expanded(
                       flex: 4,
-                      child: Container(
+                      child: SizedBox(
                         height: cardWidth * 0.42,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFE8EFF8),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Center(
-                          child: Icon(
-                            Icons.two_wheeler,
-                            size: cardWidth * 0.22,
-                            color: const Color(0xFF2563EB),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Image.asset(
+                            'assets/images/login_hero_illustration.jpg',
+                            fit: BoxFit.contain,
                           ),
                         ),
                       ),
@@ -248,7 +248,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
               const SizedBox(height: 32),
 
-              // ── Role toggle (Passenger / Driver) ──
+              // ── Role toggle (payani / paakan) ──
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Container(
@@ -259,8 +259,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                   child: Row(
                     children: [
-                      _roleTab('Passenger', UserRole.rider),
-                      _roleTab('Driver', UserRole.driver),
+                      _roleTab('payani', UserRole.rider),
+                      _roleTab('paakan', UserRole.driver),
                     ],
                   ),
                 ),
@@ -349,8 +349,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       Expanded(
                         child: Text(
                           _selectedRole == UserRole.driver
-                              ? 'Driver: Student ID + License & Vehicle verification required'
-                              : 'Passenger: Student ID verification required',
+                               ? 'paakan: Student ID + License & Vehicle verification required'
+                              : 'payani: Student ID verification required',
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -363,7 +363,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
               ),
 
-              // ── Error message (fixed slot — prevents layout jump) ──
+              // ── Error message ──
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: AnimatedSize(
@@ -394,7 +394,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       : const SizedBox.shrink(),
                 ),
               ),
-
 
               const SizedBox(height: 20),
 
