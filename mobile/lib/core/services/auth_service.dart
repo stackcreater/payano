@@ -54,28 +54,24 @@ class AuthService {
 
   Future<void> reloadUser(String uid) async {
     try {
+      // Try riders collection first
       var doc = await _firestore.collection('users').doc(uid).get();
       if (doc.exists && doc.data() != null) {
-        _currentUser = UserModel.fromMap(doc.data()!);
+        _currentUser = UserModel.fromMap({...doc.data()!, 'uid': uid});
         _authStateController.add(_currentUser);
         return;
       }
 
+      // Try drivers collection
       doc = await _firestore.collection('drivers').doc(uid).get();
       if (doc.exists && doc.data() != null) {
         final data = doc.data()!;
-        _currentUser = UserModel(
-          uid: uid,
-          phone: data['phone'] ?? '',
-          name: data['name'] ?? 'Payano Driver',
-          email: data['email'] ?? '',
-          profileImage: data['profileImage'] ?? '',
-          role: UserRole.driver,
-          rating: (data['rating'] as num?)?.toDouble() ?? 4.8,
-          walletBalance: (data['todayEarnings'] as num?)?.toDouble() ?? 0.0,
-          verificationStatus: data['verificationStatus'] ?? 'unverified',
-          studentVerificationStatus: data['studentVerificationStatus'] ?? 'unverified',
-        );
+        // Use fromMap to get all doc-status fields correctly
+        _currentUser = UserModel.fromMap({
+          ...data,
+          'uid': uid,
+          'role': 'driver',
+        });
         _authStateController.add(_currentUser);
         return;
       }

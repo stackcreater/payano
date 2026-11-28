@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 
 class SignupScreen extends ConsumerStatefulWidget {
   const SignupScreen({super.key});
@@ -30,39 +31,25 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
     super.dispose();
   }
 
+  /// Route after signup — the router redirect guard handles doc verification.
   void _navigateByRole(
     UserRole role, {
     String? verificationStatus,
     bool profileSetupCompleted = true,
     String? studentVerificationStatus,
   }) {
+    // Seed the AuthStateNotifier from the latest profile
+    final user = ref.read(authServiceProvider).currentUser;
+    if (user != null) {
+      ref.read(authStateProvider.notifier).setUser(user);
+    }
+
     if (role == UserRole.admin) {
       context.go('/admin');
       return;
     }
-
-    final isStudentVerified = (studentVerificationStatus == 'verified');
-    final isDriverVerified = (verificationStatus == 'verified');
-
-    if (role == UserRole.rider) {
-      if (!isStudentVerified) {
-        context.go('/student-verification');
-      } else {
-        context.go('/home');
-      }
-      return;
-    }
-
-    if (role == UserRole.driver) {
-      if (!isStudentVerified) {
-        context.go('/student-verification');
-      } else if (!isDriverVerified) {
-        context.go('/driver/onboarding');
-      } else {
-        context.go('/driver/home');
-      }
-      return;
-    }
+    // Guard will redirect to /verify-documents if docs not submitted
+    context.go('/verify-documents');
   }
 
   void _handleContinue() async {

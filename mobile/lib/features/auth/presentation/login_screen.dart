@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -27,42 +28,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
-  /// Strict verification-based routing:
-  /// - Passenger: Must complete student verification -> Passenger Dashboard (/home)
-  /// - Driver: Must complete Student Verification AND Driver Onboarding (License & Vehicle) -> Driver Dashboard (/driver/home)
-  /// - Admin: -> Admin Portal (/admin)
+  /// Route after login — the router redirect guard handles doc verification.
+  /// Just push to the role's home; guard intercepts if docs are missing.
   void _navigateByRole(
     UserRole role, {
     String? verificationStatus,
     bool profileSetupCompleted = true,
     String? studentVerificationStatus,
   }) {
+    // Seed the AuthStateNotifier from the latest profile
+    final user = ref.read(authServiceProvider).currentUser;
+    if (user != null) {
+      ref.read(authStateProvider.notifier).setUser(user);
+    }
+
     if (role == UserRole.admin) {
       context.go('/admin');
       return;
     }
-
-    final isStudentVerified = (studentVerificationStatus == 'verified');
-    final isDriverVerified = (verificationStatus == 'verified');
-
-    if (role == UserRole.rider) {
-      if (!isStudentVerified) {
-        context.go('/student-verification');
-      } else {
-        context.go('/home');
-      }
-      return;
-    }
-
+    // Let the guard redirect to /verify-documents if needed
     if (role == UserRole.driver) {
-      if (!isStudentVerified) {
-        context.go('/student-verification');
-      } else if (!isDriverVerified) {
-        context.go('/driver/onboarding');
-      } else {
-        context.go('/driver/home');
-      }
-      return;
+      context.go('/driver/home');
+    } else {
+      context.go('/home');
     }
   }
 

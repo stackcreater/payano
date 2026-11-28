@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 
 class ProfileScreen extends ConsumerWidget {
@@ -93,7 +94,8 @@ class ProfileScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final user = ref.watch(authServiceProvider).currentUser;
+    // Always read from currentUserProvider (full profile, never partial login data)
+    final user = ref.watch(currentUserProvider);
 
     return Scaffold(
       appBar: AppBar(title: const Text('My Profile')),

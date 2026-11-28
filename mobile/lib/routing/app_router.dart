@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../shared/models/user_model.dart';
+import '../core/providers/auth_state_provider.dart';
 import '../features/auth/presentation/splash_screen.dart';
 import '../features/landing/presentation/landing_screen.dart';
 import '../features/onboarding/presentation/onboarding_screen.dart';
@@ -8,7 +11,6 @@ import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/signup_screen.dart';
 import '../features/auth/presentation/otp_screen.dart';
 import '../features/auth/presentation/profile_setup_screen.dart';
-import '../features/auth/presentation/student_verification_screen.dart';
 import '../core/widgets/desktop_auth_wrapper.dart';
 import '../features/home/presentation/home_screen.dart';
 import '../features/home/presentation/location_search_screen.dart';
@@ -39,231 +41,254 @@ import '../features/admin/presentation/admin_dashboard_screen.dart';
 import '../features/notifications/presentation/notifications_screen.dart';
 import '../features/tracking/presentation/passenger_tracking_screen.dart';
 import '../features/tracking/presentation/driver_tracking_screen.dart';
+import '../features/auth/presentation/document_verification_screen.dart';
 
+// ── Public routes that do NOT require auth ────────────────────────────────────
+const _publicRoutes = {
+  '/',
+  '/splash',
+  '/onboarding',
+  '/login',
+  '/signup',
+  '/otp',
+};
+
+// ── Routes that only need auth (no doc check) ─────────────────────────────────
+const _authOnlyRoutes = {
+  '/verify-documents',
+  '/driver/upi-registration',
+  '/profile-setup',
+};
 
 class AppRouter {
-  static final router = GoRouter(
-    initialLocation: kIsWeb ? '/' : '/splash',
-    routes: [
-      // ── Landing page — desktop web only ──────────────────────────────────
-      GoRoute(
-        path: '/',
-        builder: (context, state) => const LandingScreen(),
-      ),
-      GoRoute(
-        path: '/splash',
-        builder: (context, state) => const SplashScreen(),
-      ),
-      GoRoute(
-        path: '/onboarding',
-        builder: (context, state) => const OnboardingScreen(),
-      ),
-      GoRoute(
-        path: '/login',
-        builder: (context, state) => const DesktopAuthWrapper(child: LoginScreen()),
-      ),
-      GoRoute(
-        path: '/signup',
-        builder: (context, state) => const DesktopAuthWrapper(child: SignupScreen()),
-      ),
-      GoRoute(
-        path: '/otp',
-        builder: (context, state) {
-          final phone = state.extra as String? ?? '+91 98765 43210';
-          return DesktopAuthWrapper(child: OtpScreen(phone: phone));
-        },
-      ),
-      GoRoute(
-        path: '/profile-setup',
-        builder: (context, state) => const DesktopAuthWrapper(child: ProfileSetupScreen()),
-      ),
-      GoRoute(
-        path: '/student-verification',
-        builder: (context, state) => const StudentVerificationScreen(),
-      ),
-      GoRoute(
-        path: '/home',
-        builder: (context, state) => const HomeScreen(),
-      ),
-      GoRoute(
-        path: '/location-search',
-        builder: (context, state) => const LocationSearchScreen(),
-      ),
-      GoRoute(
-        path: '/searching-driver',
-        builder: (context, state) => const SearchingDriverScreen(),
-      ),
-      GoRoute(
-        path: '/active-ride',
-        builder: (context, state) => const ActiveRideScreen(),
-      ),
-      GoRoute(
-        path: '/ride-complete',
-        builder: (context, state) => const RideCompleteScreen(),
-      ),
-      GoRoute(
-        path: '/ride-details',
-        builder: (context, state) {
-          final ride = state.extra;
-          return RideDetailsScreen(ride: ride as dynamic);
-        },
-      ),
-      GoRoute(
-        path: '/payment-processing',
-        builder: (context, state) => const PaymentProcessingScreen(),
-      ),
-      GoRoute(
-        path: '/payment-complete',
-        builder: (context, state) => const PaymentCompleteScreen(),
-      ),
-      GoRoute(
-        path: '/rider/payment',
-        builder: (context, state) {
-          final extra = state.extra as Map<String, dynamic>? ?? {};
-          final rideId = extra['rideId']?.toString() ?? 'ride_current';
-          final driverName = extra['driverName']?.toString() ?? 'Payano Captain';
-          final driverUpiId = extra['driverUpiId']?.toString() ?? 'captain@oksbi';
-          final fareAmount = (extra['fareAmount'] as num?)?.toDouble() ?? 85.00;
-          final upiUri = extra['upiUri']?.toString();
-          return RiderPaymentScreen(
-            rideId: rideId,
-            driverName: driverName,
-            driverUpiId: driverUpiId,
-            fareAmount: fareAmount,
-            upiUri: upiUri,
-          );
-        },
-      ),
-      GoRoute(
-        path: '/driver/home',
-        builder: (context, state) => const DriverHomeScreen(),
-      ),
-      GoRoute(
-        path: '/driver/onboarding',
-        builder: (context, state) => const DriverOnboardingScreen(),
-      ),
-      GoRoute(
-        path: '/driver/upi-registration',
-        builder: (context, state) => const CaptainUpiRegistrationScreen(),
-      ),
-      GoRoute(
-        path: '/driver/ride-payment',
-        builder: (context, state) {
-          final extra = state.extra as Map<String, dynamic>? ?? {};
-          final rideId = extra['rideId']?.toString() ?? 'ride_active';
-          final fare = (extra['fare'] as num?)?.toDouble() ?? 85.00;
-          final upiUri = extra['upiUri']?.toString();
-          final riderName = extra['riderName']?.toString();
-          return CaptainRidePaymentScreen(
-            rideId: rideId,
-            fare: fare,
-            upiUri: upiUri,
-            riderName: riderName,
-          );
-        },
-      ),
-      GoRoute(
-        path: '/driver/documents',
-        builder: (context, state) => const DriverDocumentsScreen(),
-      ),
-      GoRoute(
-        path: '/driver/rides',
-        builder: (context, state) => const DriverRidesScreen(),
-      ),
-      GoRoute(
-        path: '/driver/earnings',
-        builder: (context, state) => const DriverEarningsScreen(),
-      ),
-      GoRoute(
-        path: '/driver/profile',
-        builder: (context, state) => const DriverProfileScreen(),
-      ),
-      GoRoute(
-        path: '/driver/settings',
-        builder: (context, state) => const DriverSettingsScreen(),
-      ),
-      GoRoute(
-        path: '/settings',
-        builder: (context, state) => const DriverSettingsScreen(),
-      ),
-      GoRoute(
-        path: '/wallet',
-        builder: (context, state) => const WalletScreen(),
-      ),
-      GoRoute(
-        path: '/payment-method',
-        builder: (context, state) => const PaymentMethodScreen(),
-      ),
-      GoRoute(
-        path: '/add-card',
-        builder: (context, state) => const AddCardScreen(),
-      ),
-      GoRoute(
-        path: '/add-upi',
-        builder: (context, state) => const AddUPIScreen(),
-      ),
-      GoRoute(
-        path: '/history',
-        builder: (context, state) => const RideHistoryScreen(),
-      ),
-      GoRoute(
-        path: '/profile',
-        builder: (context, state) => const ProfileScreen(),
-      ),
-      GoRoute(
-        path: '/notifications',
-        builder: (context, state) => const NotificationsScreen(),
-      ),
-      GoRoute(
-        path: '/support',
-        builder: (context, state) => const SupportScreen(isDriver: false),
-      ),
-      GoRoute(
-        path: '/driver/support',
-        builder: (context, state) => const SupportScreen(isDriver: true),
-      ),
-      GoRoute(
-        path: '/admin',
-        builder: (context, state) => const AdminDashboardScreen(),
-      ),
-      GoRoute(
-        path: '/passenger-tracking',
-        builder: (context, state) {
-          final extra = state.extra as Map<String, dynamic>? ?? {};
-          return PassengerTrackingScreen(
-            rideId: extra['rideId'] as String? ?? 'ride_101',
-            driverId: extra['driverId'] as String? ?? 'drv_driver_01',
-            driverName: extra['driverName'] as String? ?? 'Payano Driver',
-            driverPhotoUrl: extra['driverPhotoUrl'] as String?,
-            vehicleInfo: extra['vehicleInfo'] as String? ?? 'Payano Moto (Hero Splendor+)',
-            registrationNo: extra['registrationNo'] as String? ?? 'KA-01-ET-8821',
-            driverRating: (extra['driverRating'] as num?)?.toDouble() ?? 4.9,
-            passengerLocation: extra['passengerLocation'] as LatLng? ?? const LatLng(12.9716, 77.5946),
-            destinationLocation: extra['destinationLocation'] as LatLng? ?? const LatLng(12.9352, 77.6245),
-            initialDriverLocation: extra['initialDriverLocation'] as LatLng? ?? const LatLng(12.9780, 77.5900),
-            pickupAddress: extra['pickupAddress'] as String? ?? 'MG Road Metro Station, Bengaluru',
-            destinationAddress: extra['destinationAddress'] as String? ?? 'Koramangala 5th Block, Bengaluru',
-          );
-        },
-      ),
-      GoRoute(
-        path: '/driver-tracking',
-        builder: (context, state) {
-          final extra = state.extra as Map<String, dynamic>? ?? {};
-          return DriverTrackingScreen(
-            rideId: extra['rideId'] as String? ?? 'ride_101',
-            driverId: extra['driverId'] as String? ?? 'drv_driver_01',
-            passengerName: extra['passengerName'] as String? ?? 'Ananya Sharma',
-            passengerPhotoUrl: extra['passengerPhotoUrl'] as String?,
-            pickupAddress: extra['pickupAddress'] as String? ?? 'MG Road Metro Station Exit B, Bengaluru',
-            dropoffAddress: extra['dropoffAddress'] as String? ?? 'Koramangala 5th Block, Bengaluru',
-            pickupLocation: extra['pickupLocation'] as LatLng? ?? const LatLng(12.9716, 77.5946),
-            dropoffLocation: extra['dropoffLocation'] as LatLng? ?? const LatLng(12.9352, 77.6245),
-            initialDriverLocation: extra['initialDriverLocation'] as LatLng? ?? const LatLng(12.9780, 77.5900),
-          );
-        },
-      ),
-    ],
-  );
-}
+  static GoRouter buildRouter(ProviderContainer container) {
+    return GoRouter(
+      initialLocation: kIsWeb ? '/' : '/splash',
+      // ── Navigation guard ─────────────────────────────────────────────────
+      redirect: (context, state) {
+        final authState = container.read(authStateProvider);
+        final location = state.matchedLocation;
 
+        final isPublic = _publicRoutes.contains(location);
+        final isAuthOnly = _authOnlyRoutes.contains(location);
+
+        // Not logged in → push to login (except public pages)
+        if (!authState.isAuthenticated) {
+          if (isPublic) return null;
+          return '/login';
+        }
+
+        // Admin bypasses document check
+        if (authState.role == UserRole.admin) {
+          if (location == '/admin') return null;
+          return '/admin';
+        }
+
+        // Logged in but docs not submitted → force to verification
+        if (!authState.isDocumentsSubmitted) {
+          if (isPublic || isAuthOnly) return null;
+          return '/verify-documents';
+        }
+
+        // Docs submitted — if they hit login/signup redirect to home
+        if (isPublic && authState.isAuthenticated) {
+          return authState.role == UserRole.driver ? '/driver/home' : '/home';
+        }
+
+        return null; // allow navigation
+      },
+      routes: [
+        // ── Public / Auth ─────────────────────────────────────────────────
+        GoRoute(path: '/', builder: (_, __) => const LandingScreen()),
+        GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
+        GoRoute(path: '/onboarding', builder: (_, __) => const OnboardingScreen()),
+        GoRoute(
+          path: '/login',
+          builder: (_, __) => const DesktopAuthWrapper(child: LoginScreen()),
+        ),
+        GoRoute(
+          path: '/signup',
+          builder: (_, __) => const DesktopAuthWrapper(child: SignupScreen()),
+        ),
+        GoRoute(
+          path: '/otp',
+          builder: (_, state) {
+            final phone = state.extra as String? ?? '+91 98765 43210';
+            return DesktopAuthWrapper(child: OtpScreen(phone: phone));
+          },
+        ),
+        GoRoute(
+          path: '/profile-setup',
+          builder: (_, __) => const DesktopAuthWrapper(child: ProfileSetupScreen()),
+        ),
+
+        // ── Document verification (gated — auth required) ─────────────────
+        GoRoute(
+          path: '/verify-documents',
+          builder: (_, __) => const DocumentVerificationScreen(),
+        ),
+
+        // ── Rider home ───────────────────────────────────────────────────
+        GoRoute(path: '/home', builder: (_, __) => const HomeScreen()),
+        GoRoute(
+          path: '/location-search',
+          builder: (_, __) => const LocationSearchScreen(),
+        ),
+        GoRoute(
+          path: '/searching-driver',
+          builder: (_, __) => const SearchingDriverScreen(),
+        ),
+        GoRoute(path: '/active-ride', builder: (_, __) => const ActiveRideScreen()),
+        GoRoute(path: '/ride-complete', builder: (_, __) => const RideCompleteScreen()),
+        GoRoute(
+          path: '/ride-details',
+          builder: (_, state) =>
+              RideDetailsScreen(ride: state.extra as dynamic),
+        ),
+        GoRoute(
+          path: '/payment-processing',
+          builder: (_, __) => const PaymentProcessingScreen(),
+        ),
+        GoRoute(
+          path: '/payment-complete',
+          builder: (_, __) => const PaymentCompleteScreen(),
+        ),
+        GoRoute(
+          path: '/rider/payment',
+          builder: (_, state) {
+            final extra = state.extra as Map<String, dynamic>? ?? {};
+            return RiderPaymentScreen(
+              rideId: extra['rideId']?.toString() ?? 'ride_current',
+              driverName: extra['driverName']?.toString() ?? 'Payano paakan',
+              driverUpiId: extra['driverUpiId']?.toString() ?? 'captain@oksbi',
+              fareAmount: (extra['fareAmount'] as num?)?.toDouble() ?? 85.00,
+              upiUri: extra['upiUri']?.toString(),
+            );
+          },
+        ),
+
+        // ── Driver (paakan) ───────────────────────────────────────────────
+        GoRoute(path: '/driver/home', builder: (_, __) => const DriverHomeScreen()),
+        GoRoute(
+          path: '/driver/onboarding',
+          builder: (_, __) => const DriverOnboardingScreen(),
+        ),
+        GoRoute(
+          path: '/driver/upi-registration',
+          builder: (_, __) => const CaptainUpiRegistrationScreen(),
+        ),
+        GoRoute(
+          path: '/driver/ride-payment',
+          builder: (_, state) {
+            final extra = state.extra as Map<String, dynamic>? ?? {};
+            return CaptainRidePaymentScreen(
+              rideId: extra['rideId']?.toString() ?? 'ride_active',
+              fare: (extra['fare'] as num?)?.toDouble() ?? 85.00,
+              upiUri: extra['upiUri']?.toString(),
+              riderName: extra['riderName']?.toString(),
+            );
+          },
+        ),
+        GoRoute(
+          path: '/driver/documents',
+          builder: (_, __) => const DriverDocumentsScreen(),
+        ),
+        GoRoute(
+          path: '/driver/rides',
+          builder: (_, __) => const DriverRidesScreen(),
+        ),
+        GoRoute(
+          path: '/driver/earnings',
+          builder: (_, __) => const DriverEarningsScreen(),
+        ),
+        GoRoute(
+          path: '/driver/profile',
+          builder: (_, __) => const DriverProfileScreen(),
+        ),
+        GoRoute(
+          path: '/driver/settings',
+          builder: (_, __) => const DriverSettingsScreen(),
+        ),
+        GoRoute(
+          path: '/driver/support',
+          builder: (_, __) => const SupportScreen(isDriver: true),
+        ),
+
+        // ── Shared ────────────────────────────────────────────────────────
+        GoRoute(path: '/wallet', builder: (_, __) => const WalletScreen()),
+        GoRoute(
+          path: '/payment-method',
+          builder: (_, __) => const PaymentMethodScreen(),
+        ),
+        GoRoute(path: '/add-card', builder: (_, __) => const AddCardScreen()),
+        GoRoute(path: '/add-upi', builder: (_, __) => const AddUPIScreen()),
+        GoRoute(path: '/history', builder: (_, __) => const RideHistoryScreen()),
+        GoRoute(path: '/profile', builder: (_, __) => const ProfileScreen()),
+        GoRoute(
+          path: '/notifications',
+          builder: (_, __) => const NotificationsScreen(),
+        ),
+        GoRoute(
+          path: '/support',
+          builder: (_, __) => const SupportScreen(isDriver: false),
+        ),
+        GoRoute(path: '/settings', builder: (_, __) => const DriverSettingsScreen()),
+        GoRoute(path: '/admin', builder: (_, __) => const AdminDashboardScreen()),
+
+        // ── Tracking ──────────────────────────────────────────────────────
+        GoRoute(
+          path: '/passenger-tracking',
+          builder: (_, state) {
+            final extra = state.extra as Map<String, dynamic>? ?? {};
+            return PassengerTrackingScreen(
+              rideId: extra['rideId'] as String? ?? 'ride_101',
+              driverId: extra['driverId'] as String? ?? 'drv_driver_01',
+              driverName: extra['driverName'] as String? ?? 'Payano paakan',
+              driverPhotoUrl: extra['driverPhotoUrl'] as String?,
+              vehicleInfo:
+                  extra['vehicleInfo'] as String? ?? 'Payano Moto (Hero Splendor+)',
+              registrationNo:
+                  extra['registrationNo'] as String? ?? 'KA-01-ET-8821',
+              driverRating:
+                  (extra['driverRating'] as num?)?.toDouble() ?? 4.9,
+              passengerLocation: extra['passengerLocation'] as LatLng? ??
+                  const LatLng(12.9716, 77.5946),
+              destinationLocation: extra['destinationLocation'] as LatLng? ??
+                  const LatLng(12.9352, 77.6245),
+              initialDriverLocation:
+                  extra['initialDriverLocation'] as LatLng? ??
+                      const LatLng(12.9780, 77.5900),
+              pickupAddress:
+                  extra['pickupAddress'] as String? ?? 'MG Road Metro Station',
+              destinationAddress:
+                  extra['destinationAddress'] as String? ?? 'Koramangala 5th Block',
+            );
+          },
+        ),
+        GoRoute(
+          path: '/driver-tracking',
+          builder: (_, state) {
+            final extra = state.extra as Map<String, dynamic>? ?? {};
+            return DriverTrackingScreen(
+              rideId: extra['rideId'] as String? ?? 'ride_101',
+              driverId: extra['driverId'] as String? ?? 'drv_driver_01',
+              passengerName: extra['passengerName'] as String? ?? 'Ananya Sharma',
+              passengerPhotoUrl: extra['passengerPhotoUrl'] as String?,
+              pickupAddress: extra['pickupAddress'] as String? ??
+                  'MG Road Metro Station Exit B',
+              dropoffAddress:
+                  extra['dropoffAddress'] as String? ?? 'Koramangala 5th Block',
+              pickupLocation: extra['pickupLocation'] as LatLng? ??
+                  const LatLng(12.9716, 77.5946),
+              dropoffLocation: extra['dropoffLocation'] as LatLng? ??
+                  const LatLng(12.9352, 77.6245),
+              initialDriverLocation:
+                  extra['initialDriverLocation'] as LatLng? ??
+                      const LatLng(12.9780, 77.5900),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
