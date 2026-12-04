@@ -131,7 +131,7 @@ app.add_middleware(
 
 security = HTTPBearer(auto_error=False)
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/gps-demo", response_class=HTMLResponse)
 async def serve_index():
     index_path = os.path.join(os.path.dirname(__file__), "index.html")
     if os.path.exists(index_path):
