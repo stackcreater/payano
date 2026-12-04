@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -63,7 +63,7 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
 
   // ─── State ─────────────────────────────────────────────────────────────────
   LatLng? _currentDriverLocation;
-  double _driverHeading = 0.0;
+  final double _driverHeading = 0.0;
   RouteResult _currentRoute = RouteResult.empty();
   bool _isLoadingRoute = true;
   bool _isTransitioning = false;
@@ -355,11 +355,11 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.85),
+                    color: Colors.black.withValues(alpha: 0.85),
                     borderRadius: BorderRadius.circular(24),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.2),
+                        color: Colors.black.withValues(alpha: 0.2),
                         blurRadius: 10,
                         offset: const Offset(0, 4),
                       ),
@@ -449,7 +449,7 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.15),
+            color: Colors.black.withValues(alpha: 0.15),
             blurRadius: 16,
             offset: const Offset(0, -4),
           ),

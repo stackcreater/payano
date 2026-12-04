@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
@@ -179,7 +179,7 @@ class WebSocketLocationService {
           ];
 
     int step = 0;
-    Timer.periodic(Duration(seconds: throttleSeconds), (timer) {
+    Timer.periodic(const Duration(seconds: throttleSeconds), (timer) {
       if (_rideController?.isClosed ?? true) {
         timer.cancel();
         return;

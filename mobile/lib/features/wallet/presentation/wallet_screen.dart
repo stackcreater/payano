@@ -46,7 +46,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  gradient: LinearGradient(
+                  gradient: const LinearGradient(
                     colors: [AppColors.primary, AppColors.primaryDark],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
@@ -96,12 +96,12 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                     color: isDark ? AppColors.surfaceDark : Colors.white,
                     borderRadius: AppRadius.borderMd,
                   ),
-                  child: Row(
+                  child: const Row(
                     children: [
-                      const Icon(Icons.credit_card, color: AppColors.primary),
-                      const SizedBox(width: 14),
-                      const Expanded(child: Text('Manage Payment Methods', style: TextStyle(fontWeight: FontWeight.w600))),
-                      const Icon(Icons.chevron_right, size: 20),
+                      Icon(Icons.credit_card, color: AppColors.primary),
+                      SizedBox(width: 14),
+                      Expanded(child: Text('Manage Payment Methods', style: TextStyle(fontWeight: FontWeight.w600))),
+                      Icon(Icons.chevron_right, size: 20),
                     ],
                   ),
                 ),

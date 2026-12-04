@@ -7,6 +7,7 @@ import '../../../core/widgets/payano_map_widget.dart';
 import '../../../core/widgets/payano_avatar.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/location_service.dart';
+import '../../../core/services/ride_service.dart';
 import '../../../shared/models/user_model.dart';
 import 'providers/driver_flow_provider.dart';
 
@@ -23,6 +24,10 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
   _NavTab _currentTab = _NavTab.home;
   String _pinInput = '';
   String? _pinError;
+  bool _helmetVerified = false;
+  bool _goToEnabled = false;
+  String _goToAddress = '';
+  double _surgeMultiplier = 1.0;
 
   @override
   void initState() {
@@ -36,7 +41,86 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
           context.go('/driver/onboarding');
         }
       }
+      _loadSurgeStatus();
     });
+  }
+
+  Future<void> _loadSurgeStatus() async {
+    final res = await ref.read(rideServiceProvider).getDynamicSurge();
+    if (mounted) {
+      setState(() {
+        _surgeMultiplier = (res['surgeMultiplier'] as num?)?.toDouble() ?? 1.0;
+      });
+    }
+  }
+
+  Future<void> _showGoToDialog() async {
+    final ctrl = TextEditingController(text: _goToAddress);
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Go-To Home Direction Filter'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(hintText: 'Enter destination (e.g. Salem Junction)'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Disable'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Set Filter'),
+          ),
+        ],
+      ),
+    );
+    final uid = ref.read(authServiceProvider).currentUser?.uid ?? 'driver_demo';
+    if (result == true && ctrl.text.trim().isNotEmpty) {
+      await ref.read(rideServiceProvider).setDriverGoToDestination(
+        driverId: uid,
+        enabled: true,
+        address: ctrl.text.trim(),
+      );
+      if (mounted) {
+        setState(() {
+          _goToEnabled = true;
+          _goToAddress = ctrl.text.trim();
+        });
+      }
+    } else if (result == false) {
+      await ref.read(rideServiceProvider).setDriverGoToDestination(driverId: uid, enabled: false);
+      if (mounted) setState(() => _goToEnabled = false);
+    }
+  }
+
+  Future<void> _verifyHelmetBeforeOnline(DriverFlowNotifier notifier) async {
+    if (_helmetVerified) {
+      notifier.goOnline();
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Helmet Safety Check'),
+        content: const Text('Confirm you are wearing a helmet before going online to accept rides.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.verified_user_outlined, size: 18),
+            label: const Text('Verify Helmet'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final uid = ref.read(authServiceProvider).currentUser?.uid ?? 'driver_demo';
+      await ref.read(rideServiceProvider).verifyDriverHelmet(driverId: uid);
+      if (mounted) setState(() => _helmetVerified = true);
+      notifier.goOnline();
+    }
   }
 
   MapRouteMode _resolveRouteMode(DriverTripState tripState) {
@@ -91,9 +175,9 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
+                const Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
+                  children: [
                     Text(
                       'P A Y A N O',
                       style: TextStyle(
@@ -197,6 +281,36 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 : _buildOfflineHeroCard(flow, notifier),
           ),
 
+          // Captain Quick Tools: Surge Zone, Go-To Filter & Helmet Check
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Chip(
+                  avatar: const Icon(Icons.bolt, size: 16, color: Color(0xFFD97706)),
+                  label: Text('Demand: ${_surgeMultiplier.toStringAsFixed(1)}x', style: const TextStyle(fontSize: 12)),
+                  backgroundColor: const Color(0xFFFEF3C7),
+                ),
+                ActionChip(
+                  avatar: Icon(Icons.near_me_outlined, size: 16, color: _goToEnabled ? Colors.white : const Color(0xFF1A6DF8)),
+                  label: Text(
+                    _goToEnabled ? 'Go-To: $_goToAddress' : 'Go-To Filter',
+                    style: TextStyle(fontSize: 12, color: _goToEnabled ? Colors.white : Colors.black87),
+                  ),
+                  backgroundColor: _goToEnabled ? const Color(0xFF1A6DF8) : Colors.white,
+                  onPressed: _showGoToDialog,
+                ),
+                ActionChip(
+                  avatar: Icon(Icons.sports_motorsports_outlined, size: 16, color: _helmetVerified ? const Color(0xFF16A34A) : Colors.black54),
+                  label: Text(_helmetVerified ? 'Helmet Verified' : 'Helmet Check', style: const TextStyle(fontSize: 12)),
+                  onPressed: () => _verifyHelmetBeforeOnline(notifier),
+                ),
+              ],
+            ),
+          ),
+
           const SizedBox(height: 20),
 
           // Today's Overview Section Header
@@ -215,8 +329,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 ),
                 GestureDetector(
                   onTap: () => context.push('/driver/rides'),
-                  child: Row(
-                    children: const [
+                  child: const Row(
+                    children: [
                       Text(
                         'View all',
                         style: TextStyle(
@@ -319,15 +433,15 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                             ),
                           ],
                         ),
-                        child: Row(
+                        child: const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.my_location_rounded, size: 16, color: Color(0xFF1A6DF8)),
-                            const SizedBox(width: 8),
+                            Icon(Icons.my_location_rounded, size: 16, color: Color(0xFF1A6DF8)),
+                            SizedBox(width: 8),
                             Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisSize: MainAxisSize.min,
-                              children: const [
+                              children: [
                                 Text(
                                   'Current Location',
                                   style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.black87),
@@ -338,8 +452,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                                 ),
                               ],
                             ),
-                            const SizedBox(width: 6),
-                            const Icon(Icons.chevron_right_rounded, size: 16, color: Color(0xFF94A3B8)),
+                            SizedBox(width: 6),
+                            Icon(Icons.chevron_right_rounded, size: 16, color: Color(0xFF94A3B8)),
                           ],
                         ),
                       ),
@@ -395,12 +509,12 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
+              const Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      children: const [
+                      children: [
                         CircleAvatar(radius: 4, backgroundColor: Color(0xFF64748B)),
                         SizedBox(width: 6),
                         Text(
@@ -409,13 +523,13 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
-                    const Text(
+                    SizedBox(height: 4),
+                    Text(
                       'Offline',
                       style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Colors.black),
                     ),
-                    const SizedBox(height: 6),
-                    const Text(
+                    SizedBox(height: 6),
+                    Text(
                       'Go online to start\naccepting rides',
                       style: TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.3),
                     ),
@@ -493,12 +607,12 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
+              const Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      children: const [
+                      children: [
                         CircleAvatar(radius: 4, backgroundColor: Color(0xFF10B981)),
                         SizedBox(width: 6),
                         Text(
@@ -507,13 +621,13 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
-                    const Text(
+                    SizedBox(height: 4),
+                    Text(
                       'Online',
                       style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Color(0xFF059669)),
                     ),
-                    const SizedBox(height: 6),
-                    const Text(
+                    SizedBox(height: 6),
+                    Text(
                       'You are visible to riders\nand will receive ride\nrequests',
                       style: TextStyle(fontSize: 13, color: Color(0xFF065F46), height: 1.3),
                     ),
@@ -551,8 +665,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
           const SizedBox(height: 14),
 
           // Radar searching indicator below button
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(Icons.explore_outlined, color: Color(0xFF059669), size: 20),
               SizedBox(width: 10),
               Expanded(
@@ -942,9 +1056,9 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
           'passengerPhotoUrl': ride.riderPhoto,
           'pickupAddress': ride.pickupAddress,
           'dropoffAddress': ride.dropAddress,
-          'pickupLocation': LatLng(11.6756, 78.1470),
-          'dropoffLocation': LatLng(11.6648, 78.1460),
-          'initialDriverLocation': LatLng(11.6520, 78.1340),
+          'pickupLocation': const LatLng(11.6756, 78.1470),
+          'dropoffLocation': const LatLng(11.6648, 78.1460),
+          'initialDriverLocation': const LatLng(11.6520, 78.1340),
         });
       },
       child: Container(
@@ -958,10 +1072,10 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
           children: [
             const Icon(Icons.navigation_rounded, color: Color(0xFF1A6DF8), size: 22),
             const SizedBox(width: 10),
-            Expanded(
+            const Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
+                children: [
                   Text('Navigate to rider (Tap for Turn-by-Turn)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                   Text('Head to pickup location', style: TextStyle(fontSize: 10, color: Color(0xFF64748B))),
                 ],
@@ -1090,8 +1204,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
         color: const Color(0xFFDCFCE7),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        children: const [
+      child: const Row(
+        children: [
           Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 24),
           SizedBox(width: 10),
           Expanded(
@@ -1167,9 +1281,9 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
             const SizedBox(height: 12),
 
             // Safety first row
-            Row(
+            const Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
+              children: [
                 Icon(Icons.shield_outlined, color: Color(0xFF1A6DF8), size: 18),
                 SizedBox(width: 8),
                 Expanded(
@@ -1232,15 +1346,15 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
             const SizedBox(height: 14),
 
             // Header with Shield
-            Row(
+            const Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.verified_user_outlined, color: Color(0xFF1A6DF8), size: 28),
-                const SizedBox(width: 10),
+                Icon(Icons.verified_user_outlined, color: Color(0xFF1A6DF8), size: 28),
+                SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: const [
+                    children: [
                       Text('Verify Ride PIN', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                       SizedBox(height: 2),
                       Text('Ask the rider for their 4 - digit ride PIN', style: TextStyle(fontSize: 13, color: Colors.black87)),
@@ -1293,8 +1407,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 color: const Color(0xFFEFF6FF),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Row(
-                children: const [
+              child: const Row(
+                children: [
                   Icon(Icons.info_outline_rounded, color: Color(0xFF1A6DF8), size: 18),
                   SizedBox(width: 8),
                   Expanded(
@@ -1422,8 +1536,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
         color: const Color(0xFFDCFCE7),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        children: const [
+      child: const Row(
+        children: [
           Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 24),
           SizedBox(width: 10),
           Expanded(
@@ -1537,8 +1651,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
         color: const Color(0xFFDCFCE7),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        children: const [
+      child: const Row(
+        children: [
           Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 24),
           SizedBox(width: 10),
           Expanded(
@@ -1646,12 +1760,12 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
 
                 const Text('Earnings', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
-                Row(
+                const Row(
                   children: [
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: const [
+                        children: [
                           Text('Total Fare', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
                           SizedBox(height: 2),
                           Text('₹42.00', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
@@ -1661,7 +1775,7 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
-                        children: const [
+                        children: [
                           Text('You will earn', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
                           SizedBox(height: 2),
                           Text('₹34.00', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF10B981))),
@@ -1675,8 +1789,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: const [
+                    const Row(
+                      children: [
                         Icon(Icons.payments_outlined, size: 20, color: Color(0xFF10B981)),
                         SizedBox(width: 8),
                         Text('Payment Method\nCash', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
@@ -1701,8 +1815,8 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
               color: const Color(0xFFEFF6FF),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
-              children: const [
+            child: const Row(
+              children: [
                 Icon(Icons.thumb_up_alt_rounded, color: Color(0xFF1A6DF8), size: 24),
                 SizedBox(width: 10),
                 Expanded(

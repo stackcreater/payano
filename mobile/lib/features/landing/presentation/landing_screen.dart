@@ -42,7 +42,6 @@ class _LandingScreenState extends State<LandingScreen>
 
   // ── Brand Colors ────────────────────────────────────────────────────────
   static const _navy = Color(0xFF0F172A);
-  static const _slate = Color(0xFF1E293B);
   static const _blue = Color(0xFF2563EB);
   static const _blueDark = Color(0xFF1D4ED8);
   static const _skyLight = Color(0xFFEFF6FF);
@@ -100,9 +99,9 @@ class _LandingScreenState extends State<LandingScreen>
                         ),
                       ),
                       const SizedBox(width: 12),
-                      Column(
+                      const Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: const [
+                        children: [
                           Text(
                             'Payano Mobile',
                             style: TextStyle(
@@ -390,7 +389,7 @@ class _TopNav extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         boxShadow: hasShadow
-            ? [BoxShadow(color: Colors.black.withOpacity(0.07), blurRadius: 16, offset: const Offset(0, 2))]
+            ? [BoxShadow(color: Colors.black.withValues(alpha: 0.07), blurRadius: 16, offset: const Offset(0, 2))]
             : [],
         border: Border(bottom: BorderSide(color: hasShadow ? border : Colors.transparent, width: 1)),
       ),
@@ -445,7 +444,7 @@ class _TopNav extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: const Color(0xFFEFF6FF),
                   borderRadius: BorderRadius.circular(32),
-                  border: Border.all(color: blue.withOpacity(0.35), width: 1.2),
+                  border: Border.all(color: blue.withValues(alpha: 0.35), width: 1.2),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -476,7 +475,7 @@ class _TopNav extends StatelessWidget {
                   color: blue,
                   borderRadius: BorderRadius.circular(32),
                   boxShadow: [
-                    BoxShadow(color: blue.withOpacity(0.30), blurRadius: 12, offset: const Offset(0, 4)),
+                    BoxShadow(color: blue.withValues(alpha: 0.30), blurRadius: 12, offset: const Offset(0, 4)),
                   ],
                 ),
                 child: Text(
@@ -609,9 +608,9 @@ class _HeroSection extends StatelessWidget {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
           decoration: BoxDecoration(
-            color: blue.withOpacity(0.10),
+            color: blue.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(32),
-            border: Border.all(color: blue.withOpacity(0.25)),
+            border: Border.all(color: blue.withValues(alpha: 0.25)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -688,12 +687,12 @@ class _HeroSection extends StatelessWidget {
               shape: BoxShape.circle,
               boxShadow: [
                 BoxShadow(
-                  color: blue.withOpacity(0.20),
+                  color: blue.withValues(alpha: 0.20),
                   blurRadius: 36,
                   offset: const Offset(0, 16),
                 ),
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.08),
+                  color: Colors.black.withValues(alpha: 0.08),
                   blurRadius: 18,
                   offset: const Offset(0, 6),
                 ),
@@ -786,8 +785,8 @@ class _BookingDock extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: border, width: 1.5),
         boxShadow: [
-          BoxShadow(color: blue.withOpacity(0.12), blurRadius: 32, offset: const Offset(0, 8)),
-          BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 12, offset: const Offset(0, 2)),
+          BoxShadow(color: blue.withValues(alpha: 0.12), blurRadius: 32, offset: const Offset(0, 8)),
+          BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 12, offset: const Offset(0, 2)),
         ],
       ),
       child: isCompact ? _buildCompactVertical() : _buildStandardHorizontal(),
@@ -943,7 +942,7 @@ class _LocationInput extends StatelessWidget {
           width: 34,
           height: 34,
           decoration: BoxDecoration(
-            color: iconColor.withOpacity(0.10),
+            color: iconColor.withValues(alpha: 0.10),
             shape: BoxShape.circle,
           ),
           child: Icon(icon, color: iconColor, size: 17),
@@ -995,7 +994,7 @@ class _FeaturePill extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: dark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
         boxShadow: [
-          BoxShadow(color: Colors.black.withOpacity(dark ? 0.25 : 0.10), blurRadius: 16, offset: const Offset(0, 4)),
+          BoxShadow(color: Colors.black.withValues(alpha: dark ? 0.25 : 0.10), blurRadius: 16, offset: const Offset(0, 4)),
         ],
       ),
       child: Row(
@@ -1005,7 +1004,7 @@ class _FeaturePill extends StatelessWidget {
             width: 30,
             height: 30,
             decoration: BoxDecoration(
-              color: dark ? blue.withOpacity(0.20) : blue.withOpacity(0.10),
+              color: dark ? blue.withValues(alpha: 0.20) : blue.withValues(alpha: 0.10),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Icon(icon, color: blue, size: 16),
@@ -1036,7 +1035,7 @@ class _DiagonalRibbonPainter extends CustomPainter {
       ..shader = LinearGradient(
         begin: Alignment.topRight,
         end: Alignment.bottomLeft,
-        colors: [skyAccent.withOpacity(0.55), skyMid.withOpacity(0.60), skyLight.withOpacity(0.20), Colors.transparent],
+        colors: [skyAccent.withValues(alpha: 0.55), skyMid.withValues(alpha: 0.60), skyLight.withValues(alpha: 0.20), Colors.transparent],
         stops: const [0.0, 0.3, 0.60, 1.0],
       ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
 
@@ -1183,7 +1182,7 @@ class _OfferCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(22),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.08),
+                color: Colors.black.withValues(alpha: 0.08),
                 blurRadius: 18,
                 offset: const Offset(0, 6),
               ),
@@ -1222,7 +1221,7 @@ class _OfferCard extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.65),
+                    color: Colors.black.withValues(alpha: 0.65),
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Row(
@@ -1372,7 +1371,7 @@ class _ZoneCard extends StatelessWidget {
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: const Color(0xFFE2E8F0), width: 1.5),
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 12, offset: const Offset(0, 2))],
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 12, offset: const Offset(0, 2))],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1535,7 +1534,7 @@ class _RoleSection extends StatelessWidget {
               decoration: BoxDecoration(
                 color: blue,
                 borderRadius: BorderRadius.circular(14),
-                boxShadow: [BoxShadow(color: blue.withOpacity(0.30), blurRadius: 20, offset: const Offset(0, 6))],
+                boxShadow: [BoxShadow(color: blue.withValues(alpha: 0.30), blurRadius: 20, offset: const Offset(0, 6))],
               ),
               child: Text(
                 ctaLabel,
@@ -1567,7 +1566,7 @@ class _TabBtn extends StatelessWidget {
           color: active ? Colors.white : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           boxShadow: active
-              ? [BoxShadow(color: Colors.black.withOpacity(0.07), blurRadius: 8, offset: const Offset(0, 2))]
+              ? [BoxShadow(color: Colors.black.withValues(alpha: 0.07), blurRadius: 8, offset: const Offset(0, 2))]
               : [],
         ),
         child: Text(
@@ -1603,7 +1602,7 @@ class _StepCard extends StatelessWidget {
           Container(
             width: 42,
             height: 42,
-            decoration: BoxDecoration(color: blue.withOpacity(0.10), borderRadius: BorderRadius.circular(12)),
+            decoration: BoxDecoration(color: blue.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(12)),
             child: Center(
               child: Text(
                 step['num']!,
@@ -1697,7 +1696,7 @@ class _TrustStrip extends StatelessWidget {
           decoration: BoxDecoration(
             color: const Color(0xFF1E293B),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF2563EB).withOpacity(0.40), width: 1.5),
+            border: Border.all(color: const Color(0xFF2563EB).withValues(alpha: 0.40), width: 1.5),
           ),
           child: Icon(t['icon'] as IconData, color: const Color(0xFF60A5FA), size: 26),
         ),
@@ -1787,9 +1786,9 @@ class _SectionLabel extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
-        color: blue.withOpacity(0.08),
+        color: blue.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(32),
-        border: Border.all(color: blue.withOpacity(0.20)),
+        border: Border.all(color: blue.withValues(alpha: 0.20)),
       ),
       child: Text(label, style: TextStyle(color: blue, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 0.5)),
     );

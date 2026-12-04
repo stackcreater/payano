@@ -30,7 +30,6 @@ class _DocumentVerificationScreenState
 
   bool _isSubmitting = false;
   String? _error;
-  int _currentStep = 0;
 
   // Picked file paths / bytes per doc type
   final Map<String, dynamic> _pickedFiles = {};
@@ -50,17 +49,17 @@ class _DocumentVerificationScreenState
   bool get _isDriver => _user?.role == UserRole.driver;
 
   List<_DocItem> get _driverDocs => [
-        _DocItem('photo', 'Profile Photo', Icons.person_outline, 'Clear selfie'),
-        _DocItem('aadhaar', 'Aadhaar Card', Icons.credit_card_outlined,
+        const _DocItem('photo', 'Profile Photo', Icons.person_outline, 'Clear selfie'),
+        const _DocItem('aadhaar', 'Aadhaar Card', Icons.credit_card_outlined,
             'Front & back scan'),
-        _DocItem('license', 'Driving Licence', Icons.drive_eta_outlined,
+        const _DocItem('license', 'Driving Licence', Icons.drive_eta_outlined,
             'Valid DL – front side'),
-        _DocItem('vehicleRc', 'Vehicle RC', Icons.directions_bike_outlined,
+        const _DocItem('vehicleRc', 'Vehicle RC', Icons.directions_bike_outlined,
             'Registration certificate'),
       ];
 
   List<_DocItem> get _riderDocs => [
-        _DocItem('studentId', 'Student / ID Card', Icons.school_outlined,
+        const _DocItem('studentId', 'Student / ID Card', Icons.school_outlined,
             'Valid college or workplace ID'),
       ];
 
@@ -119,8 +118,6 @@ class _DocumentVerificationScreenState
         'studentVerificationStatus': 'submitted',
         'updatedAt': DateTime.now().toIso8601String(),
       };
-
-      DocStatus _statusUploaded = DocStatus.uploaded;
 
       if (_isDriver) {
         update['aadhaarStatus'] = 'uploaded';
@@ -229,7 +226,7 @@ class _DocumentVerificationScreenState
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
+                  color: Colors.white.withValues(alpha: 0.2),
                   shape: BoxShape.circle,
                 ),
                 child: const Icon(Icons.verified_user_outlined,
@@ -255,7 +252,7 @@ class _DocumentVerificationScreenState
                           ? 'Upload your documents to start accepting rides'
                           : 'Upload your ID to start booking rides',
                       style: TextStyle(
-                          color: Colors.white.withOpacity(0.85), fontSize: 13),
+                          color: Colors.white.withValues(alpha: 0.85), fontSize: 13),
                     ),
                   ],
                 ),
@@ -341,7 +338,7 @@ class _DocumentVerificationScreenState
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.04),
+              color: Colors.black.withValues(alpha: 0.04),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -354,7 +351,7 @@ class _DocumentVerificationScreenState
               height: 48,
               decoration: BoxDecoration(
                 color: picked
-                    ? _blue.withOpacity(0.1)
+                    ? _blue.withValues(alpha: 0.1)
                     : const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(10),
               ),

@@ -189,7 +189,7 @@ class UserModel {
       };
 
   factory UserModel.fromMap(Map<String, dynamic> map) {
-    DocStatus _ds(String? v) =>
+    DocStatus ds(String? v) =>
         DocStatus.values.firstWhere((e) => e.name == v, orElse: () => DocStatus.notUploaded);
     return UserModel(
       uid: map['uid'] ?? map['userId'] ?? '',
@@ -210,11 +210,11 @@ class UserModel {
           [],
       verificationStatus: map['verificationStatus'] ?? 'unverified',
       studentVerificationStatus: map['studentVerificationStatus'] ?? 'unverified',
-      aadhaarStatus: _ds(map['aadhaarStatus']),
-      licenseStatus: _ds(map['licenseStatus']),
-      vehicleRcStatus: _ds(map['vehicleRcStatus']),
-      photoStatus: _ds(map['photoStatus']),
-      studentIdStatus: _ds(map['studentIdStatus']),
+      aadhaarStatus: ds(map['aadhaarStatus']),
+      licenseStatus: ds(map['licenseStatus']),
+      vehicleRcStatus: ds(map['vehicleRcStatus']),
+      photoStatus: ds(map['photoStatus']),
+      studentIdStatus: ds(map['studentIdStatus']),
       profileSetupCompleted: map['profileSetupCompleted'] ?? false,
       gender: map['gender'] ?? '',
       dob: map['dob'] ?? '',

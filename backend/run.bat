@@ -1,21 +1,21 @@
 @echo off
-REM Payano Backend - Node.js Express Server on port 5000
+REM Payano Backend - Python FastAPI Server on port 5000
 echo.
 echo ========================================
-echo   Payano Backend API (Node.js)
+echo   Payano Backend API (Python FastAPI)
 echo   Starting on http://localhost:5000
 echo ========================================
 echo.
 
-cd /d "%~dp0functions"
+cd /d "%~dp0"
 
-REM Verify Node.js is installed
-node --version >nul 2>&1
+REM Verify Python is installed
+python --version >nul 2>&1
 IF ERRORLEVEL 1 (
-    echo [ERROR] Node.js is not found in PATH!
+    echo [ERROR] Python is not found in PATH!
     pause
     exit /b 1
 )
 
-node index.js
+python main.py
 pause

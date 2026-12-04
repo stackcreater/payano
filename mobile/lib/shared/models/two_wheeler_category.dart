@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 
-enum TwoWheelerType { lite, moto, ev, express }
+enum TwoWheelerType { lite, moto, ev, express, parcel }
 
 class TwoWheelerCategory {
   final String id;
@@ -103,6 +103,20 @@ class TwoWheelerCategory {
       estimatedEtaText: '1 min away',
       themeColor: AppColors.bikeExpress,
       iconData: Icons.speed,
+    ),
+    TwoWheelerCategory(
+      id: 'cat_parcel',
+      title: 'Payano Parcel',
+      description: 'Send packages • Fast point-to-point delivery',
+      type: TwoWheelerType.parcel,
+      baseFare: 20.0,
+      pricePerKm: 8.0,
+      pricePerMinute: 1.0,
+      minimumFare: 30.0,
+      capacity: 1,
+      estimatedEtaText: '3 mins away',
+      themeColor: AppColors.primary,
+      iconData: Icons.inventory_2_outlined,
     ),
   ];
 }

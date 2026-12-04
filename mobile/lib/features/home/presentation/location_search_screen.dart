@@ -1,10 +1,12 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../core/services/location_service.dart';
 import '../../../core/services/map_service.dart';
+import '../../../core/services/ride_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../shared/models/ride_model.dart';
@@ -22,6 +24,7 @@ class _LocationSearchScreenState extends ConsumerState<LocationSearchScreen> {
   final MapService _mapService = MapService();
   Timer? _debounceTimer;
   List<PlacePrediction> _predictions = [];
+  List<Map<String, dynamic>> _savedPlaces = [];
   bool _isLoading = false;
 
   @override
@@ -29,6 +32,49 @@ class _LocationSearchScreenState extends ConsumerState<LocationSearchScreen> {
     super.initState();
     // Default Salem & Sona College places
     _predictions = MapService.defaultSalemPlaces;
+    _loadSavedPlaces();
+  }
+
+  Future<void> _loadSavedPlaces() async {
+    final uid = ref.read(currentUserProvider)?.uid;
+    if (uid == null) return;
+    final places = await ref.read(rideServiceProvider).getSavedPlaces(uid);
+    if (mounted) setState(() => _savedPlaces = places);
+  }
+
+  Future<void> _showSavePlaceDialog() async {
+    final uid = ref.read(currentUserProvider)?.uid;
+    if (uid == null) return;
+    final labelCtrl = TextEditingController(text: 'Home');
+    final addrCtrl = TextEditingController(text: _destinationController.text.trim());
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Save Place'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: labelCtrl, decoration: const InputDecoration(labelText: 'Label (Home, Work, College)')),
+            const SizedBox(height: 8),
+            TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Address')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (saved == true && addrCtrl.text.trim().isNotEmpty) {
+      await ref.read(rideServiceProvider).savePlace(
+        userId: uid,
+        label: labelCtrl.text.trim().isEmpty ? 'Favorite' : labelCtrl.text.trim(),
+        address: addrCtrl.text.trim(),
+        latitude: 11.6756,
+        longitude: 78.1470,
+      );
+      _loadSavedPlaces();
+    }
   }
 
   @override
@@ -216,7 +262,7 @@ class _LocationSearchScreenState extends ConsumerState<LocationSearchScreen> {
                           filled: true,
                           fillColor: isDark ? AppColors.surfaceVariantDark : const Color(0xFFF1F5F9),
                           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                          border: OutlineInputBorder(
+                          border: const OutlineInputBorder(
                             borderRadius: AppRadius.borderSm,
                             borderSide: BorderSide.none,
                           ),
@@ -248,6 +294,48 @@ class _LocationSearchScreenState extends ConsumerState<LocationSearchScreen> {
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               children: [
+                // Saved Places Row
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Saved Places',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.primary),
+                    ),
+                    TextButton.icon(
+                      onPressed: _showSavePlaceDialog,
+                      icon: const Icon(Icons.add_location_alt_outlined, size: 16),
+                      label: const Text('Add', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+                if (_savedPlaces.isNotEmpty)
+                  SizedBox(
+                    height: 38,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _savedPlaces.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (context, idx) {
+                        final sp = _savedPlaces[idx];
+                        return ActionChip(
+                          avatar: const Icon(Icons.bookmark_outline, size: 15, color: AppColors.primary),
+                          label: Text(sp['label']?.toString() ?? 'Saved', style: const TextStyle(fontSize: 12)),
+                          onPressed: () {
+                            final point = LocationPoint(
+                              address: sp['address']?.toString() ?? '',
+                              latitude: (sp['latitude'] as num?)?.toDouble() ?? 11.6756,
+                              longitude: (sp['longitude'] as num?)?.toDouble() ?? 78.1470,
+                              landmark: sp['label']?.toString() ?? 'Saved',
+                            );
+                            ref.read(rideNotifierProvider.notifier).setDestination(point);
+                            context.pop();
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -335,7 +335,7 @@ class AuthService {
           throw Exception(msg ?? 'Signup failed. Please verify your details.');
         }
       }
-      print('[AuthService] Backend server unreachable: $e. Writing directly to Cloud Firestore.');
+      debugPrint('[AuthService] Backend server unreachable: $e. Writing directly to Cloud Firestore.');
     }
 
     final effectiveUid = backendUserData?['uid'] ??

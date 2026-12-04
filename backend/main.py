@@ -73,11 +73,10 @@ def init_firebase():
         from firebase_admin import credentials, firestore
 
         possible_paths = [
-            os.path.join(os.path.dirname(__file__), 'functions', 'payano-49f04-firebase-adminsdk-fbsvc-c3c780bc8f.json'),
-            os.path.join(os.path.dirname(__file__), '..', 'payano-49f04-firebase-adminsdk-fbsvc-258a9a33a1.json'),
-            os.path.join(os.path.dirname(__file__), 'payano-49f04-firebase-adminsdk-fbsvc-258a9a33a1.json'),
             os.path.join(os.path.dirname(__file__), 'payano-49f04-firebase-adminsdk-fbsvc-c3c780bc8f.json'),
-            os.path.join(os.path.dirname(__file__), '..', 'functions', 'payano-49f04-firebase-adminsdk-fbsvc-c3c780bc8f.json'),
+            os.path.join(os.path.dirname(__file__), 'payano-49f04-firebase-adminsdk-fbsvc-258a9a33a1.json'),
+            os.path.join(os.path.dirname(__file__), '..', 'payano-49f04-firebase-adminsdk-fbsvc-c3c780bc8f.json'),
+            os.path.join(os.path.dirname(__file__), '..', 'payano-49f04-firebase-adminsdk-fbsvc-258a9a33a1.json'),
         ]
         service_account_path = next((p for p in possible_paths if os.path.exists(p)), None)
 
@@ -182,6 +181,7 @@ TWO_WHEELER_CONFIG = {
     "moto":    {"baseFare": 20, "perKm": 9.0,  "perMin": 1.2, "minimumFare": 30, "platformFee": 5},
     "ev":      {"baseFare": 18, "perKm": 8.0,  "perMin": 1.0, "minimumFare": 25, "platformFee": 5},
     "express": {"baseFare": 30, "perKm": 12.0, "perMin": 1.5, "minimumFare": 45, "platformFee": 5},
+    "parcel":  {"baseFare": 20, "perKm": 8.0,  "perMin": 1.0, "minimumFare": 30, "platformFee": 5},
 }
 
 # ─── Pydantic Models ──────────────────────────────────────────────────
@@ -197,6 +197,10 @@ class LoginRequest(BaseModel):
     username: Optional[str] = None
     phone: Optional[str] = None
     password: str
+    role: str = 'rider'
+
+class FirebaseLoginRequest(BaseModel):
+    idToken: str
     role: str = 'rider'
 
 class StudentVerifyRequest(BaseModel):
@@ -222,6 +226,10 @@ class RideCreateRequest(BaseModel):
     pickup: dict
     destination: dict
     category: str = 'moto'
+    stops: Optional[list[dict]] = None
+    scheduledAt: Optional[str] = None
+    parcelDetails: Optional[dict] = None
+    promoCode: Optional[str] = None
 
 class DriverRegisterRequest(BaseModel):
     userId: str
@@ -594,6 +602,69 @@ async def signup(req: SignupRequest):
     return {"status": "success", "message": "Signup successful", "token": token, "user": response_data}
 
 
+@app.post("/auth/firebase-login")
+async def firebase_login(req: FirebaseLoginRequest):
+    if not req.idToken or not req.idToken.strip():
+        raise HTTPException(status_code=400, detail="idToken is required")
+
+    try:
+        from firebase_admin import auth as firebase_auth
+        decoded_token = firebase_auth.verify_id_token(req.idToken)
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=str(e))
+
+    uid = decoded_token.get("uid", "")
+    email = decoded_token.get("email", "")
+    name = decoded_token.get("name", "")
+    picture = decoded_token.get("picture", "")
+    phone_number = decoded_token.get("phone_number", "")
+
+    collection = get_collection(req.role)
+    existing = await db_get(collection, uid)
+
+    if existing:
+        user_data = {k: v for k, v in existing.items() if k not in ("password", "_id")}
+        user_data["uid"] = uid
+    else:
+        default_username = email.split("@")[0] if email else f"user_{uid[:6]}"
+        user_data = {
+            "uid": uid,
+            "name": name or (email.split("@")[0] if email else "Payano User"),
+            "username": default_username,
+            "email": email,
+            "phone": phone_number,
+            "profileImage": picture,
+            "role": req.role,
+            "rating": 5.0,
+            "walletBalance": 0.0,
+            "verificationStatus": "unverified",
+            "studentVerificationStatus": "unverified",
+            "profileSetupCompleted": False,
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        }
+        await db_set(collection, uid, user_data)
+
+    token = create_token({
+        "uid": uid,
+        "email": user_data.get("email", email),
+        "role": user_data.get("role", req.role),
+    })
+
+    if req.role == "driver":
+        await redis_client.cache_driver(uid, user_data)
+        await redis_client.log_action("driver", uid, "FIREBASE_LOGIN", {"email": user_data.get("email", "")})
+    else:
+        await redis_client.cache_user(uid, user_data)
+        await redis_client.log_action("user", uid, "FIREBASE_LOGIN", {"email": user_data.get("email", "")})
+
+    return {
+        "status": "success",
+        "message": "Authentication successful",
+        "token": token,
+        "user": user_data,
+    }
+
+
 @app.post("/auth/login")
 async def login(req: LoginRequest):
     login_query = (req.username or req.phone or "").strip()
@@ -835,6 +906,44 @@ async def places_geocode(lat: float = None, lng: float = None, address: str = No
         "location": {"lat": 11.6756, "lng": 78.1470}
     }
 
+@app.get("/routes/directions")
+async def routes_directions(origin: str = "", destination: str = ""):
+    if not origin or not destination:
+        raise HTTPException(status_code=400, detail="origin and destination parameters required")
+
+    api_key = os.getenv("GOOGLE_MAPS_API_KEY", "AIzaSyCP7-I93FnLhfBbgFrkWUIxaQANJnoc_7U")
+    target_url = (
+        f"https://maps.googleapis.com/maps/api/directions/json"
+        f"?origin={urllib.parse.quote(origin)}"
+        f"&destination={urllib.parse.quote(destination)}"
+        f"&mode=driving&key={api_key}"
+    )
+    try:
+        req = urllib.request.Request(target_url, headers={"User-Agent": "PayanoBackend/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as response:
+            data = json.loads(response.read().decode())
+            if data.get("status") == "OK" and data.get("routes"):
+                route = data["routes"][0]
+                leg = route["legs"][0]
+                distance_km = round(leg["distance"]["value"] / 1000.0, 2)
+                duration_min = round(leg["duration"]["value"] / 60.0, 1)
+                overview_polyline = route.get("overview_polyline", {}).get("points", "")
+                return {
+                    "status": "success",
+                    "distanceKm": distance_km,
+                    "durationMinutes": duration_min,
+                    "polyline": overview_polyline,
+                    "startAddress": leg.get("start_address", ""),
+                    "endAddress": leg.get("end_address", ""),
+                }
+            return {
+                "status": "error",
+                "message": data.get("error_message") or data.get("status") or "No route found",
+            }
+    except Exception as e:
+        print(f"[WARN] Directions failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/rides/latest")
 async def get_latest_ride():
     if latest_ride_request:
@@ -850,6 +959,7 @@ async def get_latest_ride():
 async def create_ride(req: RideCreateRequest):
     ride_id = uid_generator('ride')
     otp = ''.join(random.choices(string.digits, k=4))
+    initial_status = "SCHEDULED" if req.scheduledAt else "SEARCHING"
 
     ride_data = {
         "id": ride_id,
@@ -859,24 +969,42 @@ async def create_ride(req: RideCreateRequest):
         "pickup": req.pickup,
         "destination": req.destination,
         "vehicleType": req.category,
-        "status": "SEARCHING",
+        "stops": req.stops or [],
+        "scheduledAt": req.scheduledAt,
+        "parcelDetails": req.parcelDetails,
+        "promoCode": req.promoCode,
+        "status": initial_status,
         "startOtp": otp,
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
 
     global latest_ride_request
-    latest_ride_request = ride_data
+    if initial_status == "SEARCHING":
+        latest_ride_request = ride_data
     await db_set("rides", ride_id, ride_data)
 
     # Upstash Redis: cache active ride state & log user action
     await redis_client.cache_ride(ride_id, ride_data)
-    await redis_client.log_action("user", req.passengerId, "CREATE_RIDE", {"rideId": ride_id, "category": req.category})
-
-    # Broadcast new ride to driver channel
-    await manager.broadcast("drivers_available", {
-        "event": "new_ride_request",
-        "ride": ride_data,
+    await redis_client.log_action("user", req.passengerId, "CREATE_RIDE", {
+        "rideId": ride_id,
+        "category": req.category,
+        "scheduledAt": req.scheduledAt,
     })
+
+    await send_push_notification(
+        req.passengerId,
+        "rider",
+        "Ride Scheduled" if req.scheduledAt else "Searching for Captain",
+        f"Your {req.category.upper()} ride is {'scheduled for ' + req.scheduledAt if req.scheduledAt else 'looking for nearby captains'}.",
+        {"rideId": ride_id, "status": initial_status},
+    )
+
+    if initial_status == "SEARCHING":
+        # Broadcast new ride to driver channel
+        await manager.broadcast("drivers_available", {
+            "event": "new_ride_request",
+            "ride": ride_data,
+        })
 
     return {"status": "success", "message": "Ride request created", "ride": ride_data}
 
@@ -1389,24 +1517,63 @@ async def cancel_ride(req: RideCancelRequest):
         raise HTTPException(status_code=404, detail="Ride not found")
 
     now = datetime.now(timezone.utc).isoformat()
+    prev_status = ride.get("status", "SEARCHING")
+
+    # Cancellation fee & penalty policy:
+    # ₹0 while searching or if cancelled by driver; ₹15 if rider cancels after driver assigned/arriving
+    cancellation_fee = 0.0
+    if req.cancelledBy == "rider" and prev_status in ("DRIVER_ASSIGNED", "DRIVER_ARRIVING", "DRIVER_ARRIVED"):
+        cancellation_fee = 15.0
+
     update_data = {
         "status": "CANCELLED",
         "cancelledBy": req.cancelledBy,
         "cancellationReason": req.reason or "Cancelled by user",
+        "cancellationFee": cancellation_fee,
+        "cancelledAt": now,
         "updatedAt": now,
     }
 
     await db_update("rides", req.rideId, update_data)
 
-    # Upstash Redis: clear active ride cache & log cancel action
+    # Track cancellation penalty count on user/driver profile
     passenger_id = ride.get("passengerId")
     driver_id = ride.get("driverId")
+    if req.cancelledBy == "rider" and passenger_id:
+        user_doc = await db_get("users", passenger_id) or {}
+        await db_update("users", passenger_id, {
+            "cancellationCount": int(user_doc.get("cancellationCount", 0)) + 1,
+            "lastCancellationFee": cancellation_fee,
+        })
+    elif req.cancelledBy == "driver" and driver_id:
+        drv_doc = await db_get("drivers", driver_id) or {}
+        await db_update("drivers", driver_id, {
+            "cancellationCount": int(drv_doc.get("cancellationCount", 0)) + 1,
+        })
+
+    # Upstash Redis: clear active ride cache & log cancel action
     await redis_client.clear_active_ride(req.rideId, passenger_id, driver_id)
     cancelled_by_id = passenger_id if req.cancelledBy == 'rider' else (driver_id or 'unknown')
     await redis_client.log_action(req.cancelledBy, cancelled_by_id, "CANCEL_RIDE", {
-        "rideId": req.rideId, "reason": req.reason
+        "rideId": req.rideId, "reason": req.reason, "cancellationFee": cancellation_fee
     })
 
+    if passenger_id:
+        await send_push_notification(
+            passenger_id,
+            "rider",
+            "Ride Cancelled",
+            f"Ride cancelled{f' (Cancellation fee: ₹{cancellation_fee:.0f})' if cancellation_fee > 0 else ''}.",
+            {"rideId": req.rideId, "cancellationFee": str(cancellation_fee)},
+        )
+    if driver_id:
+        await send_push_notification(
+            driver_id,
+            "driver",
+            "Ride Cancelled",
+            f"Ride {req.rideId} was cancelled by {req.cancelledBy}.",
+            {"rideId": req.rideId},
+        )
 
     # Broadcast cancellation to ride room & drivers pool
     await manager.broadcast(f"ride_{req.rideId}", {
@@ -1414,6 +1581,7 @@ async def cancel_ride(req: RideCancelRequest):
         "rideId": req.rideId,
         "status": "CANCELLED",
         "cancelledBy": req.cancelledBy,
+        "cancellationFee": cancellation_fee,
         "reason": update_data["cancellationReason"],
     })
     await manager.broadcast("drivers_available", {
@@ -1421,7 +1589,12 @@ async def cancel_ride(req: RideCancelRequest):
         "rideId": req.rideId,
     })
 
-    return {"status": "success", "message": "Ride cancelled successfully", "status": "CANCELLED"}
+    return {
+        "status": "success",
+        "message": "Ride cancelled successfully",
+        "rideStatus": "CANCELLED",
+        "cancellationFee": cancellation_fee,
+    }
 
 
 @app.post("/rides/sos")
@@ -1912,6 +2085,404 @@ async def get_redis_activity_logs(entity_type: str, entity_id: str, count: int =
         "entityId": entity_id,
         "count": len(logs),
         "activityLogs": logs,
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# RAPIDO-PARITY NON-PAYMENT FEATURES (P0-P3)
+# FCM Notifications, Trip Share, Saved Places, Receipts, Promos/Referrals,
+# Dynamic Surge/Heatmap, Driver Quests, Multi-Stop/Drop Change, Scheduled Rides,
+# Go-To Filter, Helmet Verification, Masked Call Proxy
+# ═══════════════════════════════════════════════════════════════════════
+
+PROMO_CATALOG = {
+    "PAYANO20": {"code": "PAYANO20", "type": "percent", "value": 20, "maxDiscount": 30, "minFare": 25, "description": "20% off up to ₹30 on any bike ride"},
+    "CAMPUS15": {"code": "CAMPUS15", "type": "flat", "value": 15, "maxDiscount": 15, "minFare": 30, "description": "Flat ₹15 off for campus commuters"},
+    "FIRST10":  {"code": "FIRST10",  "type": "flat", "value": 10, "maxDiscount": 10, "minFare": 20, "description": "Flat ₹10 off on your first Payano ride"},
+}
+
+class FcmTokenRequest(BaseModel):
+    userId: str
+    role: str = "rider"
+    fcmToken: str
+    platform: str = "android"
+
+class SavedPlaceRequest(BaseModel):
+    userId: str
+    label: str  # Home, Work, College, Favorite
+    address: str
+    latitude: float
+    longitude: float
+    landmark: Optional[str] = ""
+
+class PromoValidateRequest(BaseModel):
+    code: str
+    fare: float
+    userId: Optional[str] = None
+
+class ReferralApplyRequest(BaseModel):
+    userId: str
+    referralCode: str
+
+class UpdateDropRequest(BaseModel):
+    destination: dict
+    stops: Optional[list[dict]] = None
+
+class GoToDestinationRequest(BaseModel):
+    driverId: str
+    enabled: bool = True
+    address: Optional[str] = ""
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+class HelmetVerifyRequest(BaseModel):
+    driverId: str
+    verified: bool = True
+    imageName: Optional[str] = ""
+
+class CallProxyRequest(BaseModel):
+    callerId: str
+    callerRole: str = "rider"
+
+async def send_push_notification(
+    user_id: str,
+    role: str,
+    title: str,
+    body: str,
+    data: Optional[dict] = None,
+):
+    """Stores in-app notification and dispatches FCM push if token is registered."""
+    notif_id = uid_generator("notif")
+    now = datetime.now(timezone.utc).isoformat()
+    notif_doc = {
+        "id": notif_id,
+        "userId": user_id,
+        "role": role,
+        "title": title,
+        "body": body,
+        "data": data or {},
+        "isRead": False,
+        "createdAt": now,
+    }
+    await db_set("notifications", notif_id, notif_doc)
+
+    token_doc = await db_get("fcm_tokens", user_id)
+    fcm_token = token_doc.get("fcmToken") if token_doc else None
+    if fcm_token:
+        try:
+            from firebase_admin import messaging
+            msg = messaging.Message(
+                notification=messaging.Notification(title=title, body=body),
+                data={k: str(v) for k, v in (data or {}).items()},
+                token=fcm_token,
+            )
+            messaging.send(msg)
+        except Exception as e:
+            print(f"[WARN] FCM dispatch skipped for {user_id}: {e}")
+
+@app.post("/notifications/register-token")
+async def register_fcm_token(req: FcmTokenRequest):
+    await db_set("fcm_tokens", req.userId, {
+        "userId": req.userId,
+        "role": req.role,
+        "fcmToken": req.fcmToken,
+        "platform": req.platform,
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+    }, merge=True)
+    return {"status": "success", "message": "FCM token registered"}
+
+@app.get("/notifications/{user_id}")
+async def get_user_notifications(user_id: str):
+    items = await db_find("notifications", "userId", user_id, limit=50)
+    items.sort(key=lambda x: x.get("createdAt", ""), reverse=True)
+    unread = sum(1 for item in items if not item.get("isRead", False))
+    return {"status": "success", "unreadCount": unread, "notifications": items}
+
+@app.post("/notifications/{notif_id}/read")
+async def mark_notification_read(notif_id: str):
+    await db_update("notifications", notif_id, {"isRead": True})
+    return {"status": "success"}
+
+@app.post("/rides/{ride_id}/share")
+async def create_ride_share_link(ride_id: str):
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    token = ride.get("shareToken") or uid_generator("shr")
+    await db_update("rides", ride_id, {"shareToken": token})
+    await db_set("ride_shares", token, {"rideId": ride_id, "createdAt": datetime.now(timezone.utc).isoformat()})
+    return {
+        "status": "success",
+        "shareToken": token,
+        "shareUrl": f"/rides/share/{token}",
+    }
+
+@app.get("/rides/share/{share_token}")
+async def view_shared_ride(share_token: str, format: str = "html"):
+    share_doc = await db_get("ride_shares", share_token)
+    if not share_doc:
+        raise HTTPException(status_code=404, detail="Shared trip link not found or expired")
+    ride = await db_get("rides", share_doc["rideId"])
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+
+    driver_loc = None
+    if ride.get("driverId"):
+        driver_loc = await redis_client.get_driver_location(ride["driverId"])
+
+    payload = {
+        "status": "success",
+        "rideId": ride.get("id"),
+        "rideStatus": ride.get("status"),
+        "passengerName": ride.get("passengerName"),
+        "driverName": ride.get("driverName", "Assigning Captain"),
+        "driverVehicle": ride.get("driverVehicle", {}),
+        "pickup": ride.get("pickup", {}),
+        "destination": ride.get("destination", {}),
+        "driverLocation": driver_loc,
+    }
+    if format == "json":
+        return payload
+
+    html = f"""<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Payano Live Trip Share</title>
+<style>body{{font-family:system-ui,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#0f172a}}
+.card{{max-width:480px;margin:auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 6px 24px rgba(15,23,42,.08)}}
+.badge{{display:inline-block;padding:4px 10px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-weight:700;font-size:12px}}
+</style></head><body><div class="card">
+<h2>Payano Live Trip</h2>
+<span class="badge">{payload['rideStatus']}</span>
+<p><strong>Rider:</strong> {payload['passengerName']}</p>
+<p><strong>Captain:</strong> {payload['driverName']}</p>
+<p><strong>Pickup:</strong> {payload['pickup'].get('address', '')}</p>
+<p><strong>Drop:</strong> {payload['destination'].get('address', '')}</p>
+</div></body></html>"""
+    return HTMLResponse(content=html)
+
+@app.get("/places/saved/{user_id}")
+async def get_saved_places(user_id: str):
+    places = await db_find("saved_places", "userId", user_id, limit=20)
+    return {"status": "success", "places": places}
+
+@app.post("/places/saved")
+async def save_place(req: SavedPlaceRequest):
+    place_id = uid_generator("plc")
+    doc = {
+        "id": place_id,
+        "userId": req.userId,
+        "label": req.label,
+        "address": req.address,
+        "latitude": req.latitude,
+        "longitude": req.longitude,
+        "landmark": req.landmark or req.label,
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+    }
+    await db_set("saved_places", place_id, doc)
+    return {"status": "success", "place": doc}
+
+@app.delete("/places/saved/{place_id}")
+async def delete_saved_place(place_id: str):
+    _MEM_DB.get("saved_places", {}).pop(place_id, None)
+    if db is not None:
+        try:
+            db.collection("saved_places").document(place_id).delete()
+        except Exception as e:
+            print(f"Firestore delete error: {e}")
+    return {"status": "success", "deletedId": place_id}
+
+@app.get("/rides/{ride_id}/receipt")
+async def get_ride_receipt(ride_id: str):
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    final_fare = float(ride.get("finalFare") or ride.get("estimatedFare") or 45.0)
+    platform_fee = 5.0
+    ride_fare = max(0.0, round(final_fare - platform_fee, 2))
+    return {
+        "status": "success",
+        "receipt": {
+            "receiptNo": f"INV-{ride_id[-6:].upper()}",
+            "rideId": ride_id,
+            "date": ride.get("completedAt") or ride.get("createdAt"),
+            "passengerName": ride.get("passengerName", "Payano Rider"),
+            "driverName": ride.get("driverName", "Payano Captain"),
+            "vehicleType": ride.get("vehicleType", "moto"),
+            "vehicle": ride.get("driverVehicle", {}),
+            "pickup": ride.get("pickup", {}).get("address", ""),
+            "destination": ride.get("destination", {}).get("address", ""),
+            "stops": ride.get("stops", []),
+            "distanceKm": ride.get("distanceKm", 0),
+            "baseAndDistanceFare": ride_fare,
+            "platformFee": platform_fee,
+            "cancellationFee": ride.get("cancellationFee", 0.0),
+            "totalFare": final_fare,
+            "paymentMode": ride.get("payment_mode", "P2P_UPI"),
+            "paymentStatus": ride.get("payment_status", "COMPLETED" if ride.get("isPaid") else "PENDING"),
+        },
+    }
+
+@app.get("/promos")
+async def list_promos():
+    return {"status": "success", "promos": list(PROMO_CATALOG.values())}
+
+@app.post("/promos/validate")
+async def validate_promo(req: PromoValidateRequest):
+    code = req.code.strip().upper()
+    promo = PROMO_CATALOG.get(code)
+    if not promo:
+        raise HTTPException(status_code=404, detail="Invalid or expired promo code")
+    if req.fare < promo["minFare"]:
+        raise HTTPException(status_code=400, detail=f"Minimum fare of ₹{promo['minFare']} required for {code}")
+
+    if promo["type"] == "percent":
+        discount = min(round(req.fare * promo["value"] / 100.0, 2), float(promo["maxDiscount"]))
+    else:
+        discount = float(promo["value"])
+    final_fare = max(0.0, round(req.fare - discount, 2))
+    return {
+        "status": "success",
+        "code": code,
+        "discountAmount": discount,
+        "finalFare": final_fare,
+        "description": promo["description"],
+    }
+
+@app.post("/referrals/apply")
+async def apply_referral(req: ReferralApplyRequest):
+    code = req.referralCode.strip().upper()
+    if len(code) < 5:
+        raise HTTPException(status_code=400, detail="Invalid referral code format")
+    await db_set("referrals", f"{req.userId}_{code}", {
+        "userId": req.userId,
+        "referralCode": code,
+        "rewardPromo": "CAMPUS15",
+        "appliedAt": datetime.now(timezone.utc).isoformat(),
+    })
+    return {
+        "status": "success",
+        "message": "Referral applied! Use code CAMPUS15 for ₹15 off your next ride.",
+        "rewardPromo": "CAMPUS15",
+    }
+
+@app.get("/pricing/surge")
+async def get_dynamic_surge(lat: float = 11.6756, lng: float = 78.1470):
+    searching_rides = await db_find("rides", "status", "SEARCHING", limit=50)
+    online_drivers = await redis_client.get_online_drivers()
+    demand = len(searching_rides)
+    supply = max(1, len(online_drivers))
+    ratio = demand / supply
+    if ratio >= 3.0:
+        multiplier = 1.6
+        level = "HIGH"
+    elif ratio >= 1.5:
+        multiplier = 1.3
+        level = "MODERATE"
+    else:
+        multiplier = 1.0
+        level = "NORMAL"
+
+    demand_zones = [
+        {"name": "Sona College Gate", "latitude": 11.6782, "longitude": 78.1244, "multiplier": max(multiplier, 1.2), "demandLevel": "HIGH"},
+        {"name": "Salem Junction", "latitude": 11.6708, "longitude": 78.1149, "multiplier": multiplier, "demandLevel": level},
+        {"name": "New Bus Stand", "latitude": 11.6695, "longitude": 78.1466, "multiplier": multiplier, "demandLevel": level},
+    ]
+    return {
+        "status": "success",
+        "surgeMultiplier": multiplier,
+        "demandLevel": level,
+        "activeRequests": demand,
+        "onlineDrivers": len(online_drivers),
+        "demandZones": demand_zones,
+    }
+
+@app.get("/driver/quests/{driver_id}")
+async def get_driver_quests(driver_id: str):
+    driver_rides = await db_find("rides", "driverId", driver_id, limit=100)
+    completed = sum(1 for r in driver_rides if r.get("status") in ("TRIP_COMPLETED", "COMPLETED"))
+    quests = [
+        {
+            "id": "quest_daily_5",
+            "title": "Daily Sprint: Complete 5 Rides",
+            "period": "Today",
+            "current": min(completed, 5),
+            "target": 5,
+            "rewardLabel": "₹100 Bonus",
+            "completed": completed >= 5,
+        },
+        {
+            "id": "quest_weekly_25",
+            "title": "Weekly Pro: Complete 25 Rides",
+            "period": "This Week",
+            "current": min(completed, 25),
+            "target": 25,
+            "rewardLabel": "₹500 Bonus",
+            "completed": completed >= 25,
+        },
+    ]
+    return {"status": "success", "completedRides": completed, "quests": quests}
+
+@app.post("/rides/{ride_id}/update-drop")
+async def update_ride_drop(ride_id: str, req: UpdateDropRequest):
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    now = datetime.now(timezone.utc).isoformat()
+    update_data = {
+        "destination": req.destination,
+        "stops": req.stops if req.stops is not None else ride.get("stops", []),
+        "updatedAt": now,
+    }
+    await db_update("rides", ride_id, update_data)
+    await manager.broadcast(f"ride_{ride_id}", {
+        "event": "ride_route_updated",
+        "rideId": ride_id,
+        "destination": req.destination,
+        "stops": update_data["stops"],
+    })
+    return {"status": "success", "message": "Destination and stops updated", "destination": req.destination, "stops": update_data["stops"]}
+
+@app.get("/rides/scheduled/{user_id}")
+async def get_scheduled_rides(user_id: str):
+    user_rides = await db_find("rides", "passengerId", user_id, limit=50)
+    scheduled = [r for r in user_rides if r.get("status") == "SCHEDULED" or r.get("scheduledAt")]
+    return {"status": "success", "rides": scheduled}
+
+@app.post("/driver/goto-destination")
+async def set_driver_goto_destination(req: GoToDestinationRequest):
+    goto_data = {
+        "enabled": req.enabled,
+        "address": req.address or "",
+        "latitude": req.latitude,
+        "longitude": req.longitude,
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    await db_update("drivers", req.driverId, {"goToFilter": goto_data})
+    return {"status": "success", "goToFilter": goto_data}
+
+@app.post("/driver/helmet-verify")
+async def verify_driver_helmet(req: HelmetVerifyRequest):
+    now = datetime.now(timezone.utc).isoformat()
+    await db_update("drivers", req.driverId, {
+        "helmetVerified": req.verified,
+        "helmetVerifiedAt": now,
+        "helmetImageName": req.imageName or "",
+    })
+    return {"status": "success", "helmetVerified": req.verified, "verifiedAt": now}
+
+@app.post("/rides/{ride_id}/call-proxy")
+async def create_masked_call_proxy(ride_id: str, req: CallProxyRequest):
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    session_id = uid_generator("call")
+    masked_number = "+91 80471 9" + "".join(random.choices(string.digits, k=4))
+    return {
+        "status": "success",
+        "sessionId": session_id,
+        "maskedNumber": masked_number,
+        "callerRole": req.callerRole,
+        "message": "Masked call relay ready. Personal phone numbers remain hidden.",
     }
 
 

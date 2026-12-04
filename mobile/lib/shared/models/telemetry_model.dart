@@ -1,4 +1,5 @@
-﻿/// Shared real-time data models for WebSocket / Firebase telemetry
+/// Shared real-time data models for WebSocket / Firebase telemetry
+library;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 // ─── DriverTelemetry ─────────────────────────────────────────────────────────

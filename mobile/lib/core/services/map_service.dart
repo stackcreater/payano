@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -427,7 +427,7 @@ class MapService {
 
   /// Calculates route using Valhalla
   Future<RouteResult> _calculateValhallaRoute(LatLng start, LatLng end) async {
-    final url = 'https://valhalla1.openstreetmap.de/route';
+    const url = 'https://valhalla1.openstreetmap.de/route';
     final payload = {
       'locations': [
         {'lat': start.latitude, 'lon': start.longitude},

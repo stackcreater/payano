@@ -25,12 +25,12 @@ class DesktopAuthWrapper extends StatelessWidget {
                 borderRadius: BorderRadius.circular(24),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFF2563EB).withOpacity(0.10),
+                    color: const Color(0xFF2563EB).withValues(alpha: 0.10),
                     blurRadius: 40,
                     offset: const Offset(0, 12),
                   ),
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.07),
+                    color: Colors.black.withValues(alpha: 0.07),
                     blurRadius: 16,
                     offset: const Offset(0, 4),
                   ),

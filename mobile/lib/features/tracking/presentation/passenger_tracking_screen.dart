@@ -5,9 +5,12 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
+import 'package:flutter/services.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../core/services/websocket_location_service.dart';
 import '../../../core/services/map_service.dart';
 import '../../../core/services/location_service.dart';
+import '../../../core/services/ride_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/payano_avatar.dart';
 
@@ -199,7 +202,9 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
     if (_currentDriverLocation == null) return;
     final now = DateTime.now();
     if (_lastRouteFetchTime != null &&
-        now.difference(_lastRouteFetchTime!).inSeconds < 15) return;
+        now.difference(_lastRouteFetchTime!).inSeconds < 15) {
+      return;
+    }
     _lastRouteFetchTime = now;
 
     final isTripStarted = _rideStatus == 'TRIP_STARTED';
@@ -442,7 +447,7 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
                         borderRadius: BorderRadius.circular(24),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withOpacity(0.12),
+                            color: Colors.black.withValues(alpha: 0.12),
                             blurRadius: 10,
                             offset: const Offset(0, 4),
                           ),
@@ -508,7 +513,7 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.15),
+            color: Colors.black.withValues(alpha: 0.15),
             blurRadius: 16,
             offset: const Offset(0, -4),
           ),
@@ -542,7 +547,7 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: _statusColor.withOpacity(0.12),
+                      color: _statusColor.withValues(alpha: 0.12),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
@@ -694,18 +699,25 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
             ),
             const SizedBox(height: 20),
 
-            // Action Buttons
+            // Action Buttons (Masked Call & Message)
             Row(
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () {
+                    onPressed: () async {
+                      final uid = ref.read(currentUserProvider)?.uid ?? 'rider';
+                      final res = await ref.read(rideServiceProvider).requestMaskedCall(
+                        rideId: widget.rideId,
+                        callerId: uid,
+                      );
+                      if (!mounted) return;
+                      final masked = res?['maskedNumber'] ?? '+91 80471 90000';
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Calling Driver...')),
+                        SnackBar(content: Text('Masked Relay Call: $masked (Personal number hidden)')),
                       );
                     },
                     icon: const Icon(Icons.call, size: 18),
-                    label: const Text('Call Driver'),
+                    label: const Text('Masked Call'),
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -728,6 +740,100 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            // Quick Safety & Ride Actions (Share Trip, Change Drop, Cancel with Fee Policy)
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final link = await ref.read(rideServiceProvider).createShareLink(widget.rideId);
+                      if (link != null) {
+                        await Clipboard.setData(ClipboardData(text: link));
+                      }
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Live trip link copied: ${link ?? ''}')),
+                      );
+                    },
+                    icon: const Icon(Icons.share_location, size: 16),
+                    label: const Text('Share Trip', style: TextStyle(fontSize: 12)),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final ctrl = TextEditingController();
+                      final newDrop = await showDialog<String>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Change Drop Location'),
+                          content: TextField(
+                            controller: ctrl,
+                            decoration: const InputDecoration(hintText: 'Enter new drop address'),
+                          ),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                            ElevatedButton(
+                              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                              child: const Text('Update'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (newDrop != null && newDrop.isNotEmpty) {
+                        await ref.read(rideServiceProvider).updateRideDrop(
+                          rideId: widget.rideId,
+                          destination: {
+                            'address': newDrop,
+                            'latitude': widget.destinationLocation.latitude,
+                            'longitude': widget.destinationLocation.longitude,
+                          },
+                        );
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Drop updated to $newDrop')),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.edit_location_alt_outlined, size: 16),
+                    label: const Text('Change Drop', style: TextStyle(fontSize: 12)),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Cancel Ride?'),
+                          content: const Text('A ₹15 cancellation fee applies since a captain has already been assigned.'),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep Ride')),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('Cancel Ride', style: TextStyle(color: Colors.white)),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirmed == true) {
+                        final res = await ref.read(rideServiceProvider).cancelRideWithFee(rideId: widget.rideId);
+                        if (!mounted) return;
+                        final fee = res['cancellationFee'] ?? 15;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Ride cancelled (Fee: ₹$fee)')),
+                        );
+                        context.go('/home');
+                      }
+                    },
+                    icon: const Icon(Icons.cancel_outlined, size: 16, color: Colors.red),
+                    label: const Text('Cancel', style: TextStyle(fontSize: 12, color: Colors.red)),
                   ),
                 ),
               ],

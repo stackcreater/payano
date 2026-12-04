@@ -101,11 +101,11 @@ class DriverProfileScreen extends ConsumerWidget {
                                       ),
                                     ),
                                     const SizedBox(height: 6),
-                                    Row(
+                                    const Row(
                                       children: [
-                                        const Icon(Icons.verified_rounded, color: Color(0xFF2563EB), size: 16),
-                                        const SizedBox(width: 4),
-                                        const Text(
+                                        Icon(Icons.verified_rounded, color: Color(0xFF2563EB), size: 16),
+                                        SizedBox(width: 4),
+                                        Text(
                                           'Verified Driver',
                                           style: TextStyle(
                                             fontSize: 12,
@@ -628,10 +628,10 @@ class DriverProfileScreen extends ConsumerWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              CircleAvatar(
+              const CircleAvatar(
                 radius: 18,
-                backgroundColor: const Color(0xFFEFF6FF),
-                child: const Icon(Icons.person, color: Color(0xFF2563EB), size: 20),
+                backgroundColor: Color(0xFFEFF6FF),
+                child: Icon(Icons.person, color: Color(0xFF2563EB), size: 20),
               ),
             ],
           ),

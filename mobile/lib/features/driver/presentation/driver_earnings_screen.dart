@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/providers/auth_state_provider.dart';
+import '../../../core/services/ride_service.dart';
 import 'providers/driver_flow_provider.dart';
 
 class DriverEarningsScreen extends ConsumerStatefulWidget {
@@ -12,6 +14,19 @@ class DriverEarningsScreen extends ConsumerStatefulWidget {
 
 class _DriverEarningsScreenState extends ConsumerState<DriverEarningsScreen> {
   String _selectedPeriod = 'This Week';
+  List<Map<String, dynamic>> _quests = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadQuests();
+  }
+
+  Future<void> _loadQuests() async {
+    final uid = ref.read(currentUserProvider)?.uid ?? 'driver_demo';
+    final quests = await ref.read(rideServiceProvider).getDriverQuests(uid);
+    if (mounted) setState(() => _quests = quests);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -226,6 +241,70 @@ class _DriverEarningsScreenState extends ConsumerState<DriverEarningsScreen> {
                         ],
                       ),
                     ),
+                    const SizedBox(height: 20),
+
+                    // Daily & Weekly Quests / Incentives Card
+                    if (_quests.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(Icons.emoji_events_outlined, color: Color(0xFFF59E0B), size: 20),
+                                SizedBox(width: 8),
+                                Text('Captain Quests & Incentives',
+                                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            ..._quests.map((q) {
+                              final current = (q['current'] as num?)?.toInt() ?? 0;
+                              final target = (q['target'] as num?)?.toInt() ?? 5;
+                              final progress = (current / (target == 0 ? 1 : target)).clamp(0.0, 1.0);
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(q['title']?.toString() ?? '',
+                                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                        ),
+                                        Text(q['rewardLabel']?.toString() ?? '',
+                                            style: const TextStyle(
+                                                color: Color(0xFF16A34A),
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    LinearProgressIndicator(
+                                      value: progress,
+                                      minHeight: 6,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text('$current / $target rides (${q['period']})',
+                                        style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
                     const SizedBox(height: 24),
 
                     // Daily Breakdown Header
@@ -464,9 +543,9 @@ class _DriverEarningsScreenState extends ConsumerState<DriverEarningsScreen> {
                         Container(
                           width: 44,
                           height: barHeight,
-                          decoration: BoxDecoration(
-                            borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                            gradient: const LinearGradient(
+                          decoration: const BoxDecoration(
+                            borderRadius: BorderRadius.vertical(top: Radius.circular(8)),
+                            gradient: LinearGradient(
                               colors: [Color(0xFF10B981), Color(0xFF6EE7B7)],
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,

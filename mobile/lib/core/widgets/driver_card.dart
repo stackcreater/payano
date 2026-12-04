@@ -191,7 +191,7 @@ class DriverCard extends StatelessWidget {
               label: const Text('Cancel Ride', style: TextStyle(color: AppColors.error)),
               style: OutlinedButton.styleFrom(
                 side: const BorderSide(color: AppColors.error),
-                shape: RoundedRectangleBorder(borderRadius: AppRadius.borderMd),
+                shape: const RoundedRectangleBorder(borderRadius: AppRadius.borderMd),
               ),
             ),
           ),

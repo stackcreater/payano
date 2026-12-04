@@ -8,6 +8,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/location_service.dart';
 import '../../../core/services/map_service.dart';
+import '../../../core/services/ride_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/payano_avatar.dart';
 import '../../../shared/models/driver_model.dart';
@@ -32,7 +33,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   static const double baseKm = 3.0;
   static const double baseFare = 25.0;
   static const double perKmRate = 5.0;
-  static const String perCurrency = '₹5';
 
   // Live GPS Coordinates & Real-time Location State (Salem, Tamil Nadu)
   double _currentLat = 11.6643;
@@ -52,6 +52,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   double? _destLng;
   double? _calculatedDistanceKm;
   double? _calculatedFare;
+  String? _appliedPromoCode;
+  double _promoDiscount = 0.0;
+  DateTime? _scheduledAt;
+  bool _isParcelMode = false;
+  final List<String> _extraStops = [];
   final Set<Polyline> _polylines = {};
 
   // Curated Popular Destinations in Salem, Tamil Nadu
@@ -568,15 +573,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       borderRadius: BorderRadius.circular(20),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.10),
+                          color: Colors.black.withValues(alpha: 0.10),
                           blurRadius: 8,
                           offset: const Offset(0, 2),
                         ),
                       ],
                     ),
-                    child: Row(
+                    child: const Row(
                       mainAxisSize: MainAxisSize.min,
-                      children: const [
+                      children: [
                         Icon(Icons.two_wheeler_rounded, size: 22, color: Color(0xFF108A4E)),
                         SizedBox(width: 8),
                         Text('Payano', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
@@ -642,7 +647,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   borderRadius: BorderRadius.circular(24),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withOpacity(isDark ? 0.4 : 0.14),
+                      color: Colors.black.withValues(alpha: isDark ? 0.4 : 0.14),
                       blurRadius: 20,
                       offset: const Offset(0, 6),
                     ),
@@ -669,7 +674,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       shape: BoxShape.circle,
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.20),
+                          color: Colors.black.withValues(alpha: 0.20),
                           blurRadius: 10,
                           offset: const Offset(0, 4),
                         ),
@@ -709,7 +714,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         shape: BoxShape.circle,
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withOpacity(0.18),
+                            color: Colors.black.withValues(alpha: 0.18),
                             blurRadius: 8,
                             offset: const Offset(0, 3),
                           ),
@@ -735,7 +740,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       borderRadius: BorderRadius.circular(24),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.14),
+                          color: Colors.black.withValues(alpha: 0.14),
                           blurRadius: 10,
                           offset: const Offset(0, 4),
                         ),
@@ -794,7 +799,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(isDark ? 0.4 : 0.12),
+                          color: Colors.black.withValues(alpha: isDark ? 0.4 : 0.12),
                           blurRadius: 16,
                           offset: const Offset(0, -4),
                         ),
@@ -885,7 +890,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               final rideDest = ref.read(rideNotifierProvider).destination;
               if (rideDest != null) {
                 _selectDestination(
-                  title: rideDest.landmark ?? rideDest.address.split(',').first,
+                  title: rideDest.landmark.isNotEmpty
+                      ? rideDest.landmark
+                      : rideDest.address.split(',').first,
                   subtitle: rideDest.address,
                   lat: rideDest.latitude,
                   lng: rideDest.longitude,
@@ -904,7 +911,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFFFBBF24).withOpacity(0.28),
+                    color: const Color(0xFFFBBF24).withValues(alpha: 0.28),
                     blurRadius: 10,
                     offset: const Offset(0, 4),
                   ),
@@ -999,13 +1006,128 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'Distance: ${_calculatedDistanceKm} km  •  Base: ₹25  •  Addl: PER_CURRENCY = ₹5/km',
+                        'Distance: $_calculatedDistanceKm km  •  Base: ₹25  •  Addl: PER_CURRENCY = ₹5/km',
                         style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: Color(0xFF047857),
                         ),
                       ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.local_offer_outlined, size: 14, color: Color(0xFF065F46)),
+                      label: Text(
+                        _appliedPromoCode != null
+                            ? '$_appliedPromoCode (-₹${_promoDiscount.toInt()})'
+                            : 'Promo Code',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: () async {
+                        final ctrl = TextEditingController(text: _appliedPromoCode ?? 'PAYANO20');
+                        final code = await showDialog<String>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Apply Promo Code'),
+                            content: TextField(
+                              controller: ctrl,
+                              textCapitalization: TextCapitalization.characters,
+                              decoration: const InputDecoration(hintText: 'PAYANO20, CAMPUS15, FIRST10'),
+                            ),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                                child: const Text('Apply'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (code != null && code.isNotEmpty) {
+                          try {
+                            final res = await ref.read(rideServiceProvider).validatePromo(
+                              code: code,
+                              fare: _calculatedFare ?? 25.0,
+                              userId: ref.read(authServiceProvider).currentUser?.uid,
+                            );
+                            if (mounted && res != null) {
+                              setState(() {
+                                _appliedPromoCode = res['code']?.toString();
+                                _promoDiscount = (res['discountAmount'] as num?)?.toDouble() ?? 0.0;
+                              });
+                            }
+                          } catch (_) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Invalid or ineligible promo code')),
+                              );
+                            }
+                          }
+                        }
+                      },
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.schedule, size: 14, color: Color(0xFF065F46)),
+                      label: Text(
+                        _scheduledAt != null
+                            ? 'Scheduled ${_scheduledAt!.hour}:${_scheduledAt!.minute.toString().padLeft(2, '0')}'
+                            : 'Schedule',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: () async {
+                        final pickedTime = await showTimePicker(
+                          context: context,
+                          initialTime: TimeOfDay.now(),
+                        );
+                        if (pickedTime != null && mounted) {
+                          final now = DateTime.now();
+                          setState(() {
+                            _scheduledAt = DateTime(now.year, now.month, now.day, pickedTime.hour, pickedTime.minute);
+                          });
+                        }
+                      },
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.add_location_alt_outlined, size: 14, color: Color(0xFF065F46)),
+                      label: Text(
+                        _extraStops.isEmpty ? '+ Stop' : '${_extraStops.length} Stop(s)',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: () async {
+                        final ctrl = TextEditingController();
+                        final stop = await showDialog<String>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Add Ride Stop'),
+                            content: TextField(
+                              controller: ctrl,
+                              decoration: const InputDecoration(hintText: 'Stop address or landmark'),
+                            ),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                                child: const Text('Add'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (stop != null && stop.isNotEmpty && mounted) {
+                          setState(() => _extraStops.add(stop));
+                        }
+                      },
+                    ),
+                    FilterChip(
+                      selected: _isParcelMode,
+                      label: const Text('Parcel', style: TextStyle(fontSize: 11)),
+                      avatar: const Icon(Icons.inventory_2_outlined, size: 14),
+                      onSelected: (val) => setState(() => _isParcelMode = val),
                     ),
                   ],
                 ),

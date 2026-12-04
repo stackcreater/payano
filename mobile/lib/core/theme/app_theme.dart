@@ -71,31 +71,31 @@ class AppTheme {
         ),
       ),
     ),
-    cardTheme: CardThemeData(
+    cardTheme: const CardThemeData(
       color: AppColors.surfaceLight,
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: AppRadius.borderMd,
-        side: const BorderSide(color: AppColors.borderLight, width: 1),
+        side: BorderSide(color: AppColors.borderLight, width: 1),
       ),
     ),
-    inputDecorationTheme: InputDecorationTheme(
+    inputDecorationTheme: const InputDecorationTheme(
       filled: true,
       fillColor: AppColors.surfaceLight,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       border: OutlineInputBorder(
         borderRadius: AppRadius.borderMd,
-        borderSide: const BorderSide(color: AppColors.borderLight),
+        borderSide: BorderSide(color: AppColors.borderLight),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: AppRadius.borderMd,
-        borderSide: const BorderSide(color: AppColors.borderLight),
+        borderSide: BorderSide(color: AppColors.borderLight),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: AppRadius.borderMd,
-        borderSide: const BorderSide(color: AppColors.primary, width: 2),
+        borderSide: BorderSide(color: AppColors.primary, width: 2),
       ),
-      hintStyle: const TextStyle(
+      hintStyle: TextStyle(
         color: AppColors.textSecondaryLight,
         fontWeight: FontWeight.w400,
       ),
@@ -194,31 +194,31 @@ class AppTheme {
         ),
       ),
     ),
-    cardTheme: CardThemeData(
+    cardTheme: const CardThemeData(
       color: AppColors.surfaceDark,
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: AppRadius.borderMd,
-        side: const BorderSide(color: AppColors.borderDark, width: 1),
+        side: BorderSide(color: AppColors.borderDark, width: 1),
       ),
     ),
-    inputDecorationTheme: InputDecorationTheme(
+    inputDecorationTheme: const InputDecorationTheme(
       filled: true,
       fillColor: AppColors.surfaceVariantDark,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       border: OutlineInputBorder(
         borderRadius: AppRadius.borderMd,
-        borderSide: const BorderSide(color: AppColors.borderDark),
+        borderSide: BorderSide(color: AppColors.borderDark),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: AppRadius.borderMd,
-        borderSide: const BorderSide(color: AppColors.borderDark),
+        borderSide: BorderSide(color: AppColors.borderDark),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: AppRadius.borderMd,
-        borderSide: const BorderSide(color: AppColors.primaryLight, width: 2),
+        borderSide: BorderSide(color: AppColors.primaryLight, width: 2),
       ),
-      hintStyle: const TextStyle(
+      hintStyle: TextStyle(
         color: AppColors.textSecondaryDark,
         fontWeight: FontWeight.w400,
       ),

@@ -948,16 +948,16 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
             },
             child: Column(
               children: [
-                RadioListTile<String>(
-                  title: const Text('Yes, I own it', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                const RadioListTile<String>(
+                  title: Text('Yes, I own it', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
                   value: 'Yes, I own it',
-                  activeColor: const Color(0xFF1A6DF8),
+                  activeColor: Color(0xFF1A6DF8),
                 ),
                 Divider(height: 1, color: isDark ? AppColors.borderDark : const Color(0xFFE5E7EB)),
-                RadioListTile<String>(
-                  title: const Text('No, I use a vehicle owned by someone else', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                const RadioListTile<String>(
+                  title: Text('No, I use a vehicle owned by someone else', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
                   value: 'No, I use a vehicle owned by someone else',
-                  activeColor: const Color(0xFF1A6DF8),
+                  activeColor: Color(0xFF1A6DF8),
                 ),
               ],
             ),
@@ -1426,14 +1426,14 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
             color: const Color(0xFFD1FAE5),
             borderRadius: BorderRadius.circular(14),
           ),
-          child: Row(
+          child: const Row(
             children: [
-              const Icon(Icons.check_circle_rounded, color: Color(0xFF059669), size: 24),
-              const SizedBox(width: 12),
+              Icon(Icons.check_circle_rounded, color: Color(0xFF059669), size: 24),
+              SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
+                  children: [
                     Text(
                       'Verified Payano Student',
                       style: TextStyle(
@@ -1450,7 +1450,7 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
                   ],
                 ),
               ),
-              const Text(
+              Text(
                 'View Profile >',
                 style: TextStyle(
                   color: Color(0xFF059669),

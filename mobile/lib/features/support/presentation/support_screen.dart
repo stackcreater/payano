@@ -121,7 +121,7 @@ class _SupportScreenState extends State<SupportScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(isDriver ? 'Driver Support' : 'Student Support'),
-        backgroundColor: isDark ? const Color(0xFF1A1A2E) : accentColor.withOpacity(0.08),
+        backgroundColor: isDark ? const Color(0xFF1A1A2E) : accentColor.withValues(alpha: 0.08),
         foregroundColor: isDark ? Colors.white : accentColor,
         elevation: 0,
       ),
@@ -181,7 +181,7 @@ class _SupportScreenState extends State<SupportScreen> {
               const SizedBox(height: 12),
 
               DropdownButtonFormField<String>(
-                value: _selectedCategory,
+                initialValue: _selectedCategory,
                 decoration: const InputDecoration(
                   labelText: 'Select Issue Category',
                   filled: true,
@@ -287,9 +287,9 @@ class _QuickContactChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
         decoration: BoxDecoration(
-          color: isDark ? item.color.withOpacity(0.15) : item.color.withOpacity(0.1),
+          color: isDark ? item.color.withValues(alpha: 0.15) : item.color.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: item.color.withOpacity(0.3)),
+          border: Border.all(color: item.color.withValues(alpha: 0.3)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -65,10 +65,10 @@ class RideHistoryScreen extends StatelessWidget {
 
   Widget _buildRideList(BuildContext context, List<Map<String, dynamic>> items, bool isDark) {
     if (items.isEmpty) {
-      return Center(
+      return const Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          children: const [
+          children: [
             Icon(Icons.two_wheeler, size: 60, color: Colors.grey),
             SizedBox(height: 12),
             Text('No rides in this category yet', style: TextStyle(color: Colors.grey)),

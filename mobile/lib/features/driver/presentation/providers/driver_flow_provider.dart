@@ -199,14 +199,14 @@ class DriverFlowNotifier extends StateNotifier<DriverFlowState> {
 
   DriverFlowNotifier()
       : super(
-          DriverFlowState(
+          const DriverFlowState(
             tripState: DriverTripState.offline,
             isOnline: false,
             offerTimerSeconds: 15,
             todayEarnings: 204.00,
             todayRides: 6,
             onlineHours: '2h 15m',
-            activeRide: const DriverActiveRide(
+            activeRide: DriverActiveRide(
               id: 'ride_101',
               riderName: 'Nandhini R',
               riderPhoto: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400',
@@ -225,7 +225,7 @@ class DriverFlowNotifier extends StateNotifier<DriverFlowState> {
               pickupNote: "I'll be waiting near the main gate. Please call when you reach.",
               speedKmh: 21,
             ),
-            ridesHistory: const [
+            ridesHistory: [
               DriverRideRecord(
                 id: 'R001',
                 riderName: 'Nandhini R',
@@ -323,7 +323,7 @@ class DriverFlowNotifier extends StateNotifier<DriverFlowState> {
                 dateText: 'Today, 12 Aug 2026',
               ),
             ],
-            profile: const DriverProfileData(
+            profile: DriverProfileData(
               name: 'Rakshak M P',
               driverId: 'PAY12345',
               rating: 4.8,

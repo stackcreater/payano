@@ -84,9 +84,9 @@ class _RideCompleteScreenState extends ConsumerState<RideCompleteScreen> {
                         color: AppColors.success.withAlpha(30),
                         borderRadius: BorderRadius.circular(20),
                       ),
-                      child: Row(
+                      child: const Row(
                         mainAxisSize: MainAxisSize.min,
-                        children: const [
+                        children: [
                           Icon(Icons.payment, color: AppColors.success, size: 16),
                           SizedBox(width: 6),
                           Text(

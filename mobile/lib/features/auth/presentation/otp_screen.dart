@@ -159,9 +159,9 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
                           borderRadius: AppRadius.borderSm,
                           borderSide: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
                         ),
-                        focusedBorder: OutlineInputBorder(
+                        focusedBorder: const OutlineInputBorder(
                           borderRadius: AppRadius.borderSm,
-                          borderSide: const BorderSide(color: AppColors.primary, width: 2),
+                          borderSide: BorderSide(color: AppColors.primary, width: 2),
                         ),
                       ),
                       onChanged: (val) {

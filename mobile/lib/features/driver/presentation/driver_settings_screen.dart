@@ -187,15 +187,17 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                         errorMessage = null;
                       });
 
+                      final messenger = ScaffoldMessenger.of(this.context);
                       try {
                         await ref.read(authServiceProvider).changePassword(
                           currentPassword: currentPass,
                           newPassword: newPass,
                         );
 
-                        if (context.mounted) {
+                        if (ctx.mounted) {
                           Navigator.pop(ctx);
-                          ScaffoldMessenger.of(this.context).showSnackBar(
+                        }
+                        messenger.showSnackBar(
                             SnackBar(
                               content: const Row(
                                 children: [
@@ -209,7 +211,6 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
                           );
-                        }
                       } catch (e) {
                         setDialogState(() {
                           isLoading = false;
@@ -339,7 +340,7 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   child: Row(
                     children: [
-                      Icon(Icons.navigation_outlined, size: 22, color: const Color(0xFF2563EB)),
+                      const Icon(Icons.navigation_outlined, size: 22, color: Color(0xFF2563EB)),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -395,7 +396,7 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   child: Row(
                     children: [
-                      Icon(Icons.near_me_outlined, size: 22, color: const Color(0xFF2563EB)),
+                      const Icon(Icons.near_me_outlined, size: 22, color: Color(0xFF2563EB)),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(

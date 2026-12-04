@@ -55,7 +55,7 @@ class _AddUPIScreenState extends State<AddUPIScreen> {
                     color: AppColors.primary.withAlpha(30),
                     borderRadius: AppRadius.borderLg,
                   ),
-                  child: Icon(Icons.payment, size: 40, color: AppColors.primary),
+                  child: const Icon(Icons.payment, size: 40, color: AppColors.primary),
                 ),
               ),
               const SizedBox(height: 32),

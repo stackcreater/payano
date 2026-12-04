@@ -36,8 +36,6 @@ class _StudentVerificationScreenState
   AppUploadedFile? _frontFile;
   AppUploadedFile? _backFile;
   String _detectedStudentId = 'STU-2024-8842';
-  final String _detectedCollege = 'RV College of Engineering, Bengaluru';
-  final String _detectedValidYear = '2027';
 
   @override
   void initState() {
@@ -172,7 +170,7 @@ class _StudentVerificationScreenState
         if (_currentStep < 6)
           Text(
             _stepBarLabel,
-            style: TextStyle(
+            style: const TextStyle(
                 fontSize: 12,
                 color: AppColors.primary,
                 fontWeight: FontWeight.bold),
@@ -269,7 +267,7 @@ class _StudentVerificationScreenState
                     label: const Text('Retake Photo'),
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 16),
-                      side: BorderSide(color: AppColors.primary),
+                      side: const BorderSide(color: AppColors.primary),
                       foregroundColor: AppColors.primary,
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
@@ -377,7 +375,7 @@ class _StudentVerificationScreenState
                   color: AppColors.primary.withAlpha(15),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(
+                child: const Icon(
                   Icons.school_rounded,
                   size: 80,
                   color: AppColors.primary,
@@ -707,7 +705,7 @@ class _StudentVerificationScreenState
                 ],
               ),
             ),
-            Icon(Icons.arrow_forward_ios, size: 16, color: AppColors.primary),
+            const Icon(Icons.arrow_forward_ios, size: 16, color: AppColors.primary),
           ],
         ),
       ),
@@ -932,7 +930,7 @@ class _StudentVerificationScreenState
                 ],
               ),
             ),
-            Icon(Icons.arrow_forward_ios, size: 14, color: AppColors.primary),
+            const Icon(Icons.arrow_forward_ios, size: 14, color: AppColors.primary),
           ],
         ),
       ),

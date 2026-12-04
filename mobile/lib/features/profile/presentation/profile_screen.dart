@@ -216,6 +216,37 @@ class ProfileScreen extends ConsumerWidget {
 
             _buildProfileTile(
               context,
+              icon: Icons.card_giftcard_outlined,
+              title: 'Refer & Earn (Apply Referral Code)',
+              onTap: () async {
+                final ctrl = TextEditingController();
+                final code = await showDialog<String>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Apply Referral Code'),
+                    content: TextField(
+                      controller: ctrl,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: const InputDecoration(hintText: 'e.g. PAYANO2026'),
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                      ElevatedButton(
+                        onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                        child: const Text('Apply'),
+                      ),
+                    ],
+                  ),
+                );
+                if (code != null && code.isNotEmpty && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Referral $code applied! Use CAMPUS15 for ₹15 off.')),
+                  );
+                }
+              },
+            ),
+            _buildProfileTile(
+              context,
               icon: Icons.support_agent,
               title: 'Help & Customer Support',
               onTap: () => context.push('/support'),

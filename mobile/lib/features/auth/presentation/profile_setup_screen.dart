@@ -232,7 +232,7 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
         const SizedBox(height: 4),
         Text(
           _currentStep == 0 ? 'Step 1 of 2' : 'Step 2 of 2',
-          style: TextStyle(
+          style: const TextStyle(
               fontSize: 11,
               color: AppColors.primary,
               fontWeight: FontWeight.bold),
@@ -574,7 +574,7 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
               color: isDark ? AppColors.surfaceDark : Colors.white,
               borderRadius: BorderRadius.circular(20),
             ),
-            child: Center(
+            child: const Center(
               child: Icon(
                 Icons.electric_moped_outlined,
                 size: 100,

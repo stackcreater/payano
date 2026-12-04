@@ -2,10 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import '../../../core/services/map_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/driver_card.dart';
-import '../../../shared/models/ride_model.dart';
 import '../domain/ride_notifier.dart';
 
 class ActiveRideScreen extends ConsumerWidget {
@@ -13,7 +11,6 @@ class ActiveRideScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final rideState = ref.watch(rideNotifierProvider);
     final rideNotifier = ref.read(rideNotifierProvider.notifier);
     final currentRide = rideState.currentRide;
@@ -162,8 +159,8 @@ class ActiveRideScreen extends ConsumerWidget {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Row(
-          children: const [
+        title: const Row(
+          children: [
             Icon(Icons.warning, color: AppColors.error),
             SizedBox(width: 8),
             Text('Safety & Emergency SOS'),

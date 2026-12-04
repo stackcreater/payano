@@ -1,15 +1,86 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/services/ride_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../shared/models/ride_model.dart';
 
-class RideDetailsScreen extends StatelessWidget {
+class RideDetailsScreen extends ConsumerWidget {
   final RideModel ride;
 
   const RideDetailsScreen({super.key, required this.ride});
 
+  Future<void> _showReceiptModal(BuildContext context, WidgetRef ref, bool isDark) async {
+    final receipt = await ref.read(rideServiceProvider).getRideReceipt(ride.id);
+    if (!context.mounted) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDark ? AppColors.surfaceDark : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        final r = receipt ?? {
+          'receiptNo': 'INV-${ride.id.substring(ride.id.length > 6 ? ride.id.length - 6 : 0).toUpperCase()}',
+          'pickup': ride.pickup.address,
+          'destination': ride.destination.address,
+          'distanceKm': ride.distanceKm,
+          'baseAndDistanceFare': (ride.finalFare - 5).clamp(0, 99999),
+          'platformFee': 5.0,
+          'totalFare': ride.finalFare,
+        };
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Ride Invoice / Receipt', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    Text(r['receiptNo']?.toString() ?? '', style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w700)),
+                  ],
+                ),
+                const Divider(height: 24),
+                Text('From: ${r['pickup']}', style: const TextStyle(fontSize: 13)),
+                const SizedBox(height: 6),
+                Text('To: ${r['destination']}', style: const TextStyle(fontSize: 13)),
+                const Divider(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Ride Fare'),
+                    Text('₹${(r['baseAndDistanceFare'] ?? 0)}'),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Platform Fee'),
+                    Text('₹${(r['platformFee'] ?? 5)}'),
+                  ],
+                ),
+                const Divider(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Total', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    Text('₹${(r['totalFare'] ?? ride.finalFare)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: AppColors.primary)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
@@ -140,10 +211,10 @@ class RideDetailsScreen extends StatelessWidget {
                     const SizedBox(height: 12),
                     Row(
                       children: [
-                        CircleAvatar(
+                        const CircleAvatar(
                           radius: 24,
                           backgroundColor: AppColors.primary,
-                          child: const Icon(Icons.person, color: Colors.black),
+                          child: Icon(Icons.person, color: Colors.black),
                         ),
                         const SizedBox(width: 14),
                               Expanded(
@@ -198,6 +269,19 @@ class RideDetailsScreen extends StatelessWidget {
                       style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.primary),
                     ),
                   ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => _showReceiptModal(context, ref, isDark),
+                  icon: const Icon(Icons.receipt_long_outlined),
+                  label: const Text('View Ride Receipt / Invoice'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: const RoundedRectangleBorder(borderRadius: AppRadius.borderMd),
+                  ),
                 ),
               ),
             ],

@@ -102,7 +102,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         curve: Curves.easeInOut,
       );
     } else {
-      _markOnboardingDone().then((_) => context.go('/login'));
+      _markOnboardingDone().then((_) {
+        if (!mounted) return;
+        context.go('/login');
+      });
     }
   }
 
@@ -143,8 +146,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                     ],
                   ),
                   TextButton(
-                    onPressed: () {
-                      _markOnboardingDone().then((_) => context.go('/login'));
+                    onPressed: () async {
+                      await _markOnboardingDone();
+                      if (!context.mounted) return;
+                      context.go('/login');
                     },
                     style: TextButton.styleFrom(
                       foregroundColor: Colors.grey.shade600,
