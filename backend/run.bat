@@ -1,9 +1,9 @@
 @echo off
-REM Payano Backend - Python FastAPI Server on port 5000
+REM Payano Backend - Python FastAPI Server on port 8000
 echo.
 echo ========================================
 echo   Payano Backend API (Python FastAPI)
-echo   Starting on http://localhost:5000
+echo   Starting on http://localhost:8000
 echo ========================================
 echo.
 

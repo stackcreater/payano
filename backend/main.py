@@ -40,7 +40,7 @@ load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), '.env'))
 JWT_SECRET = os.getenv('JWT_SECRET', 'payano_jwt_secret_key_2026')
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', 'Admin@5645')
-PORT = int(os.getenv('PORT', os.getenv('FASTAPI_PORT', '5000')))
+PORT = int(os.getenv('PORT', os.getenv('FASTAPI_PORT', '8000')))
 GOOGLE_MAPS_API_KEY = os.getenv('GOOGLE_MAPS_API_KEY', '')
 
 gmaps_client = None

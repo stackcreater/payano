@@ -30,11 +30,11 @@ class AppConfig {
       return '/api';
     }
     if (raw.isEmpty) {
-      raw = 'http://localhost:5000';
+      raw = 'http://localhost:8000';
     }
-    // Ensure default points to port 5000
-    if (raw.contains(':8000')) {
-      raw = raw.replaceAll(':8000', ':5000');
+    // Ensure default points to FastAPI port 8000
+    if (raw.contains(':5000')) {
+      raw = raw.replaceAll(':5000', ':8000');
     }
     if (kIsWeb ||
         defaultTargetPlatform == TargetPlatform.windows ||
@@ -49,9 +49,9 @@ class AppConfig {
   }
 
   static String get localApiUrl {
-    var raw = _getEnv('LOCAL_API_URL', 'http://localhost:5000');
-    if (raw.contains(':8000')) {
-      raw = raw.replaceAll(':8000', ':5000');
+    var raw = _getEnv('LOCAL_API_URL', 'http://localhost:8000');
+    if (raw.contains(':5000')) {
+      raw = raw.replaceAll(':5000', ':8000');
     }
     if (kIsWeb ||
         defaultTargetPlatform == TargetPlatform.windows ||
