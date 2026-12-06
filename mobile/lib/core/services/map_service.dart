@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:latlong2/latlong.dart';
 import '../config/app_config.dart';
 
 /// Place prediction result
@@ -35,7 +35,7 @@ class RouteResult {
     required this.points,
     required this.distanceKm,
     required this.durationMinutes,
-    this.provider = 'Google Maps',
+    this.provider = 'Mappls',
   });
 
   factory RouteResult.empty() {
@@ -48,7 +48,7 @@ class RouteResult {
   }
 }
 
-/// Service handling routing (Google Directions, OSRM, Valhalla) and Google Places / Geocoding APIs
+/// Service handling routing (Mappls Route Adv, Backend, OSRM, Valhalla) and Mappls Places / Geocoding APIs
 class MapService {
   final Dio _dio = Dio(
     BaseOptions(
@@ -139,43 +139,46 @@ class MapService {
     ]
   }''';
 
-  /// Search places using Google Maps Places Autocomplete API
+  /// Search places using Mappls Autosuggest API (with backend proxy & Salem fallback)
   Future<List<PlacePrediction>> searchPlaces(String query, {double? proximityLat, double? proximityLng}) async {
     final cleanQuery = query.trim();
     if (cleanQuery.isEmpty) {
       return defaultSalemPlaces;
     }
 
-    final apiKey = AppConfig.googleMapsApiKey;
+    final apiKey = AppConfig.mapplsRestApiKey;
 
-    // 1. Try Google Maps Places Autocomplete API directly
+    // 1. Try Mappls Autosuggest API directly
     if (apiKey.isNotEmpty) {
       try {
         final lat = proximityLat ?? 11.6756;
         final lng = proximityLng ?? 78.1470;
-        final url = 'https://maps.googleapis.com/maps/api/place/autocomplete/json'
-            '?input=${Uri.encodeComponent(cleanQuery)}'
-            '&location=$lat,$lng&radius=30000'
-            '&components=country:in'
-            '&key=$apiKey';
+        final url = 'https://atlas.mapmyindia.com/api/places/autosuggest/json'
+            '?query=${Uri.encodeComponent(cleanQuery)}'
+            '&location=$lat,$lng'
+            '&region=IND'
+            '&access_token=$apiKey';
 
         final response = await _dio.get(url);
         if (response.statusCode == 200 && response.data is Map) {
-          final predictions = response.data['predictions'] as List?;
-          if (predictions != null && predictions.isNotEmpty) {
-            return predictions.map((p) {
-              final structured = p['structured_formatting'] ?? {};
+          final locations = response.data['suggestedLocations'] as List?;
+          if (locations != null && locations.isNotEmpty) {
+            return locations.map((p) {
+              final placeName = p['placeName']?.toString() ?? cleanQuery;
+              final placeAddr = p['placeAddress']?.toString() ?? '';
               return PlacePrediction(
-                description: p['description'] ?? cleanQuery,
-                placeId: p['place_id'] ?? '',
-                mainText: structured['main_text'] ?? p['description'] ?? cleanQuery,
-                secondaryText: structured['secondary_text'] ?? '',
+                description: placeAddr.isNotEmpty ? '$placeName, $placeAddr' : placeName,
+                placeId: p['eLoc']?.toString() ?? '',
+                mainText: placeName,
+                secondaryText: placeAddr,
+                latitude: (p['latitude'] as num?)?.toDouble(),
+                longitude: (p['longitude'] as num?)?.toDouble(),
               );
             }).toList();
           }
         }
       } catch (e) {
-        debugPrint('[MapService] Direct Google Places search failed ($e). Trying backend proxy...');
+        debugPrint('[MapService] Direct Mappls Autosuggest failed ($e). Trying backend proxy...');
       }
 
       // 2. Try Backend Proxy to avoid Web CORS
@@ -191,6 +194,8 @@ class MapService {
                 placeId: p['place_id'] ?? '',
                 mainText: p['main_text'] ?? p['description'] ?? cleanQuery,
                 secondaryText: p['secondary_text'] ?? '',
+                latitude: (p['latitude'] as num?)?.toDouble(),
+                longitude: (p['longitude'] as num?)?.toDouble(),
               );
             }).toList();
           }
@@ -223,9 +228,9 @@ class MapService {
     ];
   }
 
-  /// Resolve exact LatLng for a place ID or address using Google Geocoding API
+  /// Resolve exact LatLng for a place ID (eLoc) or address using Mappls Geocoding / Backend proxy
   Future<LatLng?> getPlaceCoordinates(String placeId, String address) async {
-    final apiKey = AppConfig.googleMapsApiKey;
+    final apiKey = AppConfig.mapplsRestApiKey;
 
     // Check default places first for instant result
     final found = defaultSalemPlaces.firstWhere(
@@ -237,31 +242,29 @@ class MapService {
     }
 
     if (apiKey.isNotEmpty) {
-      // 1. Try Place Details API by placeId
+      // 1. Try Mappls eLoc / Place Detail API
       if (placeId.isNotEmpty && !placeId.startsWith('loc_')) {
         try {
-          final url = 'https://maps.googleapis.com/maps/api/place/details/json?place_id=$placeId&fields=geometry&key=$apiKey';
+          final url = 'https://explore.mappls.com/apis/O2O/entity/$placeId?access_token=$apiKey';
           final response = await _dio.get(url);
           if (response.statusCode == 200 && response.data is Map) {
-            final loc = response.data['result']?['geometry']?['location'];
-            if (loc != null) {
-              return LatLng((loc['lat'] as num).toDouble(), (loc['lng'] as num).toDouble());
+            final lat = response.data['latitude'];
+            final lng = response.data['longitude'];
+            if (lat != null && lng != null) {
+              return LatLng((lat as num).toDouble(), (lng as num).toDouble());
             }
           }
         } catch (_) {}
       }
 
-      // 2. Try Geocode API by address
+      // 2. Try Mappls Geocode API by address
       try {
-        final url = 'https://maps.googleapis.com/maps/api/geocode/json?address=${Uri.encodeComponent(address)}&key=$apiKey';
+        final url = 'https://atlas.mapmyindia.com/api/places/geocode?address=${Uri.encodeComponent(address)}&access_token=$apiKey';
         final response = await _dio.get(url);
         if (response.statusCode == 200 && response.data is Map) {
-          final results = response.data['results'] as List?;
-          if (results != null && results.isNotEmpty) {
-            final loc = results[0]['geometry']?['location'];
-            if (loc != null) {
-              return LatLng((loc['lat'] as num).toDouble(), (loc['lng'] as num).toDouble());
-            }
+          final cop = response.data['copResults'];
+          if (cop is Map && cop['latitude'] != null && cop['longitude'] != null) {
+            return LatLng((cop['latitude'] as num).toDouble(), (cop['longitude'] as num).toDouble());
           }
         }
       } catch (_) {}
@@ -283,25 +286,45 @@ class MapService {
     return const LatLng(11.6756, 78.1470);
   }
 
-  /// Primary Routing: Google Directions API -> OSRM API -> Valhalla -> Haversine
+  /// Primary Routing: Mappls Directions API -> Backend Proxy -> OSRM API -> Valhalla -> Haversine
   Future<RouteResult> calculateRoute({
     required LatLng start,
     required LatLng destination,
   }) async {
-    final apiKey = AppConfig.googleMapsApiKey;
+    final apiKey = AppConfig.mapplsRestApiKey;
 
-    // 1. Try Google Maps Directions API if API key is configured
+    // 1. Try Mappls Route Advanced Driving API
     if (apiKey.isNotEmpty) {
       try {
-        final result = await _calculateGoogleDirectionsRoute(start, destination, apiKey);
-        debugPrint('[MapService] ✓ Route calculated via Google Directions: ${result.distanceKm} km, ${result.durationMinutes} min');
+        final result = await _calculateMapplsDirectionsRoute(start, destination, apiKey);
+        debugPrint('[MapService] ✓ Route calculated via Mappls: ${result.distanceKm} km, ${result.durationMinutes} min');
         return result;
-      } catch (gError) {
-        debugPrint('[MapService] Google Directions failed ($gError). Falling back to OSRM...');
+      } catch (mError) {
+        debugPrint('[MapService] Mappls Directions failed ($mError). Trying backend proxy...');
       }
     }
 
-    // 2. Try OSRM Public Driving Routing API
+    // 2. Try Backend /routes/directions proxy (avoids Web CORS)
+    try {
+      final origin = '${start.latitude},${start.longitude}';
+      final dest = '${destination.latitude},${destination.longitude}';
+      final backendUrl = '${AppConfig.apiBaseUrl}/routes/directions?origin=$origin&destination=$dest';
+      final response = await _dio.get(backendUrl);
+      if (response.statusCode == 200 && response.data is Map && response.data['polyline'] != null) {
+        final encoded = response.data['polyline'] as String;
+        final distKm = (response.data['distanceKm'] as num?)?.toDouble() ?? 0.0;
+        final durMin = (response.data['durationMinutes'] as num?)?.toDouble() ?? 0.0;
+        final points = encoded.isNotEmpty ? _decodePolyline5(encoded) : [start, destination];
+        return RouteResult(
+          points: points,
+          distanceKm: distKm,
+          durationMinutes: durMin,
+          provider: response.data['provider']?.toString() ?? 'Mappls',
+        );
+      }
+    } catch (_) {}
+
+    // 3. Try OSRM Public Driving Routing API
     try {
       final result = await _calculateOSRMRoute(start, destination);
       debugPrint('[MapService] ✓ Route calculated via OSRM: ${result.distanceKm} km, ${result.durationMinutes} min');
@@ -309,48 +332,49 @@ class MapService {
     } catch (osrmError) {
       debugPrint('[MapService] OSRM routing failed ($osrmError). Trying Valhalla...');
       try {
-        // 3. Fallback to Valhalla
+        // 4. Fallback to Valhalla
         final result = await _calculateValhallaRoute(start, destination);
         return result;
       } catch (valhallaError) {
-        // 4. Fallback to Haversine direct estimate
+        // 5. Fallback to Haversine direct estimate
         return _generateDirectPolyline(start, destination);
       }
     }
   }
 
-  /// Calculates route using Google Maps Directions API
-  Future<RouteResult> _calculateGoogleDirectionsRoute(LatLng start, LatLng end, String apiKey) async {
-    final origin = '${start.latitude},${start.longitude}';
-    final dest = '${end.latitude},${end.longitude}';
-    final url = 'https://maps.googleapis.com/maps/api/directions/json?origin=$origin&destination=$dest&mode=driving&key=$apiKey';
+  /// Calculates route using Mappls Route Advanced Driving API
+  Future<RouteResult> _calculateMapplsDirectionsRoute(LatLng start, LatLng end, String apiKey) async {
+    // Mappls route_adv expects lng,lat;lng,lat
+    final coords = '${start.longitude},${start.latitude};${end.longitude},${end.latitude}';
+    final url =
+        'https://apis.mapmyindia.com/advancedmaps/v1/$apiKey/route_adv/driving/$coords?geometries=polyline&overview=full';
 
     final response = await _dio.get(url);
     if (response.statusCode == 200 && response.data is Map) {
       final routes = response.data['routes'] as List?;
       if (routes != null && routes.isNotEmpty) {
-        final leg = routes[0]['legs']?[0];
-        final distanceMeters = (leg?['distance']?['value'] as num?)?.toDouble() ?? 0.0;
-        final durationSeconds = (leg?['duration']?['value'] as num?)?.toDouble() ?? 0.0;
-        final overviewPolyline = routes[0]['overview_polyline']?['points'] as String? ?? '';
+        final route0 = routes[0];
+        final distanceMeters = (route0['distance'] as num?)?.toDouble() ?? 0.0;
+        final durationSeconds = (route0['duration'] as num?)?.toDouble() ?? 0.0;
+        final geometry = route0['geometry'] as String? ?? '';
 
-        final points = overviewPolyline.isNotEmpty
-            ? _decodeGooglePolyline(overviewPolyline)
+        final points = geometry.isNotEmpty
+            ? _decodePolyline5(geometry)
             : [start, end];
 
         return RouteResult(
           points: points,
           distanceKm: double.parse((distanceMeters / 1000.0).toStringAsFixed(2)),
           durationMinutes: double.parse((durationSeconds / 60.0).toStringAsFixed(1)),
-          provider: 'Google Maps',
+          provider: 'Mappls',
         );
       }
     }
-    throw Exception('Google Directions response not OK');
+    throw Exception('Mappls Directions response not OK');
   }
 
-  /// Decodes Google standard encoded polyline (5 decimals)
-  List<LatLng> _decodeGooglePolyline(String encoded) {
+  /// Decodes standard encoded polyline (5 decimals)
+  List<LatLng> _decodePolyline5(String encoded) {
     List<LatLng> points = [];
     int index = 0, len = encoded.length;
     int lat = 0, lng = 0;

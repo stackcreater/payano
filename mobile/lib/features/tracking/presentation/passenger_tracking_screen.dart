@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:go_router/go_router.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'dart:math' as math;
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import 'package:flutter/services.dart';
 import '../../../core/providers/auth_state_provider.dart';
@@ -57,9 +59,8 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
   late final LocationService _locationService = ref.read(locationServiceProvider);
 
   // ─── Map State ─────────────────────────────────────────────────────────────
-  GoogleMapController? _mapController;
-  final Set<Marker> _markers = {};
-  final Set<Polyline> _polylines = {};
+  final MapController _mapController = MapController();
+  List<LatLng> _routePoints = [];
 
   // ─── Subscriptions ─────────────────────────────────────────────────────────
   StreamSubscription<RideWebSocketEvent>? _rideEventSub;
@@ -108,7 +109,6 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
           setState(() {
             _currentPassengerLocation = newPassengerLoc;
           });
-          _rebuildMarkers();
           _fetchRoute();
         }
       }
@@ -121,7 +121,7 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
   void dispose() {
     _rideEventSub?.cancel();
     _routeRecalculateTimer?.cancel();
-    _mapController?.dispose();
+    _mapController.dispose();
     _statusPulseCtrl.dispose();
     _wsService.dispose();
     super.dispose();
@@ -129,9 +129,7 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
 
   // ─── Map Lifecycle ─────────────────────────────────────────────────────────
 
-  void _onMapCreated(GoogleMapController controller) {
-    _mapController = controller;
-    _rebuildMarkers();
+  void _onMapReady() {
     _fetchRoute();
     _startRideEventListener();
 
@@ -141,59 +139,45 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
     });
   }
 
-  void _rebuildMarkers() {
-    final markers = <Marker>{};
-
-    // 1. Passenger pickup marker (Green)
+  List<Marker> _buildMarkers() {
     final pLoc = _currentPassengerLocation ?? widget.passengerLocation;
-    markers.add(
+    final markers = <Marker>[
       Marker(
-        markerId: const MarkerId('pickup_marker'),
-        position: pLoc,
-        infoWindow: InfoWindow(
-          title: 'Pickup Location',
-          snippet: widget.pickupAddress.split(",").first,
-        ),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+        point: pLoc,
+        width: 38,
+        height: 38,
+        child: const Icon(Icons.location_on, color: Color(0xFF10B981), size: 36),
       ),
-    );
-
-    // 2. Dropoff destination marker (Red)
-    markers.add(
       Marker(
-        markerId: const MarkerId('destination_marker'),
-        position: widget.destinationLocation,
-        infoWindow: InfoWindow(
-          title: 'Drop-off Destination',
-          snippet: widget.destinationAddress.split(",").first,
-        ),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+        point: widget.destinationLocation,
+        width: 38,
+        height: 38,
+        child: const Icon(Icons.flag_circle, color: Color(0xFFEF4444), size: 34),
       ),
-    );
+    ];
 
-    // 3. Driver moving marker (Blue / Azure)
     if (_currentDriverLocation != null) {
       markers.add(
         Marker(
-          markerId: const MarkerId('driver_marker'),
-          position: _currentDriverLocation!,
-          rotation: _driverHeading,
-          infoWindow: InfoWindow(
-            title: 'Driver: ${widget.driverName.split(" ").first}',
-            snippet: widget.vehicleInfo,
+          point: _currentDriverLocation!,
+          width: 42,
+          height: 42,
+          child: Transform.rotate(
+            angle: _driverHeading * math.pi / 180,
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF1565C0),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2.5),
+                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 6)],
+              ),
+              child: const Icon(Icons.navigation_rounded, color: Colors.white, size: 20),
+            ),
           ),
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
         ),
       );
     }
-
-    if (mounted) {
-      setState(() {
-        _markers
-          ..clear()
-          ..addAll(markers);
-      });
-    }
+    return markers;
   }
 
   // ─── Route ─────────────────────────────────────────────────────────────────
@@ -228,57 +212,27 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
 
   void _drawOrUpdatePolyline(List<LatLng> points) {
     if (points.isEmpty) return;
-    final isTripStarted = _rideStatus == 'TRIP_STARTED';
-    final polyColor = isTripStarted ? const Color(0xFF10B981) : const Color(0xFF2563EB);
-
-    final polyline = Polyline(
-      polylineId: const PolylineId('ride_active_polyline'),
-      points: points,
-      color: polyColor,
-      width: 5,
-      startCap: Cap.roundCap,
-      endCap: Cap.roundCap,
-    );
-
     if (mounted) {
       setState(() {
-        _polylines
-          ..clear()
-          ..add(polyline);
+        _routePoints = points;
       });
       _fitMapBounds();
     }
   }
 
   void _fitMapBounds() {
-    if (_mapController == null) return;
     final points = <LatLng>[];
     if (_currentDriverLocation != null) points.add(_currentDriverLocation!);
     if (_currentPassengerLocation != null) points.add(_currentPassengerLocation!);
     points.add(widget.destinationLocation);
 
     if (points.length < 2) return;
-
-    double minLat = points.first.latitude;
-    double maxLat = points.first.latitude;
-    double minLng = points.first.longitude;
-    double maxLng = points.first.longitude;
-
-    for (final p in points) {
-      if (p.latitude < minLat) minLat = p.latitude;
-      if (p.latitude > maxLat) maxLat = p.latitude;
-      if (p.longitude < minLng) minLng = p.longitude;
-      if (p.longitude > maxLng) maxLng = p.longitude;
-    }
-
-    final bounds = LatLngBounds(
-      southwest: LatLng(minLat, minLng),
-      northeast: LatLng(maxLat, maxLng),
-    );
-
-    _mapController?.animateCamera(
-      CameraUpdate.newLatLngBounds(bounds, 70),
-    );
+    try {
+      final bounds = LatLngBounds.fromPoints(points);
+      _mapController.fitCamera(
+        CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(70)),
+      );
+    } catch (_) {}
   }
 
   // ─── WebSocket Event Listener ─────────────────────────────────────────────
@@ -306,7 +260,7 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
   }
 
   void _onDriverLocationUpdate(DriverTelemetry telemetry) {
-    if (!mounted || _mapController == null) return;
+    if (!mounted) return;
     final newLoc = telemetry.location;
     final newHeading = telemetry.heading;
 
@@ -315,18 +269,9 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
       _driverHeading = newHeading;
     });
 
-    _rebuildMarkers();
-
-    _mapController!.animateCamera(
-      CameraUpdate.newCameraPosition(
-        CameraPosition(
-          target: newLoc,
-          zoom: 15.2,
-          tilt: 30.0,
-          bearing: newHeading,
-        ),
-      ),
-    );
+    try {
+      _mapController.move(newLoc, 15.2);
+    } catch (_) {}
   }
 
   void _onRideStatusChanged(String status) {
@@ -334,7 +279,6 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
     setState(() => _rideStatus = status);
 
     if (status == 'TRIP_STARTED') {
-      _rebuildMarkers();
       _fetchRoute();
     }
 
@@ -405,20 +349,33 @@ class _PassengerTrackingScreenState extends ConsumerState<PassengerTrackingScree
     return Scaffold(
       body: Stack(
         children: [
-          // 1. GoogleMap
-          GoogleMap(
-            initialCameraPosition: CameraPosition(
-              target: widget.passengerLocation,
-              zoom: 14.5,
+          // 1. FlutterMap
+          FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: widget.passengerLocation,
+              initialZoom: 14.5,
+              onMapReady: _onMapReady,
             ),
-            markers: _markers,
-            polylines: _polylines,
-            onMapCreated: _onMapCreated,
-            myLocationEnabled: true,
-            myLocationButtonEnabled: false,
-            zoomControlsEnabled: false,
-            compassEnabled: true,
-            mapToolbarEnabled: false,
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.example.payano_mobile',
+              ),
+              if (_routePoints.isNotEmpty)
+                PolylineLayer(
+                  polylines: [
+                    Polyline(
+                      points: _routePoints,
+                      color: _rideStatus == 'TRIP_STARTED'
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFF2563EB),
+                      strokeWidth: 5.0,
+                    ),
+                  ],
+                ),
+              MarkerLayer(markers: _buildMarkers()),
+            ],
           ),
 
           // 2. Top: Back button + Live Status Pill

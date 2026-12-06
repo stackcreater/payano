@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/location_service.dart';
@@ -25,7 +25,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   int _currentNavIndex = 0;
-  GoogleMapController? _mapController;
+  final MapController _mapController = MapController();
   final MapService _mapService = MapService();
   final DraggableScrollableController _sheetController = DraggableScrollableController();
 
@@ -57,7 +57,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   DateTime? _scheduledAt;
   bool _isParcelMode = false;
   final List<String> _extraStops = [];
-  final Set<Polyline> _polylines = {};
+  List<LatLng> _routePoints = [];
 
   // Curated Popular Destinations in Salem, Tamil Nadu
   static final List<Map<String, dynamic>> _recentDestinations = [
@@ -126,7 +126,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void dispose() {
     _driverSub?.cancel();
-    _mapController?.dispose();
+    _mapController.dispose();
     _sheetController.dispose();
     super.dispose();
   }
@@ -210,11 +210,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           address: addr,
         );
 
-        _mapController?.animateCamera(
-          CameraUpdate.newCameraPosition(
-            CameraPosition(target: LatLng(lat, lng), zoom: 15.0),
-          ),
-        );
+        try {
+          _mapController.move(LatLng(lat, lng), 15.0);
+        } catch (_) {}
 
         _showNotificationPopup(
           'Live Location Updated',
@@ -301,7 +299,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ),
     );
 
-    // Fetch real Google Maps road route
+    // Fetch real Mappls road route
     try {
       final routeRes = await _mapService.calculateRoute(
         start: startLatLng,
@@ -309,18 +307,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
       if (mounted && routeRes.points.isNotEmpty) {
         setState(() {
-          _polylines
-            ..clear()
-            ..add(
-              Polyline(
-                polylineId: const PolylineId('active_road_route'),
-                points: routeRes.points,
-                color: const Color(0xFF108A4E), // Green road polyline
-                width: 5,
-                startCap: Cap.roundCap,
-                endCap: Cap.roundCap,
-              ),
-            );
+          _routePoints = routeRes.points;
           if (routeRes.distanceKm > 0) {
             _calculatedDistanceKm = routeRes.distanceKm;
             _calculatedFare = double.parse(calculatePayanoFare(routeRes.distanceKm).toStringAsFixed(0));
@@ -334,21 +321,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _fitBounds(LatLng p1, LatLng p2) {
-    if (_mapController == null) return;
-    final minLat = p1.latitude < p2.latitude ? p1.latitude : p2.latitude;
-    final maxLat = p1.latitude > p2.latitude ? p1.latitude : p2.latitude;
-    final minLng = p1.longitude < p2.longitude ? p1.longitude : p2.longitude;
-    final maxLng = p1.longitude > p2.longitude ? p1.longitude : p2.longitude;
-
-    _mapController!.animateCamera(
-      CameraUpdate.newLatLngBounds(
-        LatLngBounds(
-          southwest: LatLng(minLat, minLng),
-          northeast: LatLng(maxLat, maxLng),
-        ),
-        80,
-      ),
-    );
+    try {
+      final bounds = LatLngBounds.fromPoints([p1, p2]);
+      _mapController.fitCamera(
+        CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(80)),
+      );
+    } catch (_) {}
   }
 
   void _confirmSwitchToDriverMode(BuildContext context) {
@@ -484,78 +462,71 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
     });
 
-    // Build markers for GoogleMap
-    final markers = <Marker>{};
-
-    // User Movable Pickup Marker (Attached to exact GPS location)
-    markers.add(
+    final markers = <Marker>[
+      // Pickup marker (Green)
       Marker(
-        markerId: const MarkerId('user_pickup_marker'),
-        position: LatLng(_currentLat, _currentLng),
-        draggable: true,
-        infoWindow: InfoWindow(
-          title: '📍 Pickup Point',
-          snippet: _currentAddress,
-        ),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
-        onDragEnd: (newPosition) => _updatePickupLocation(newPosition),
+        point: LatLng(_currentLat, _currentLng),
+        width: 38,
+        height: 38,
+        child: const Icon(Icons.location_on, color: Color(0xFF108A4E), size: 36),
       ),
-    );
-
-    // Destination Marker if chosen
-    if (_destLat != null && _destLng != null) {
-      markers.add(
+      if (_destLat != null && _destLng != null)
         Marker(
-          markerId: const MarkerId('destination_marker'),
-          position: LatLng(_destLat!, _destLng!),
-          infoWindow: InfoWindow(
-            title: _selectedDestTitle ?? 'Destination',
-            snippet: _selectedDestAddress,
-          ),
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+          point: LatLng(_destLat!, _destLng!),
+          width: 38,
+          height: 38,
+          child: const Icon(Icons.flag_circle, color: Color(0xFFEF4444), size: 34),
         ),
-      );
-    }
-
-    // Nearby online drivers
-    for (final driver in _nearbyDrivers) {
-      markers.add(
+      for (final driver in _nearbyDrivers)
         Marker(
-          markerId: MarkerId('driver_${driver.id}'),
-          position: LatLng(driver.latitude, driver.longitude),
-          infoWindow: InfoWindow(
-            title: '${driver.name} (Payano Moto)',
-            snippet: '★ ${driver.rating} • ${driver.vehicle.modelName}',
+          point: LatLng(driver.latitude, driver.longitude),
+          width: 34,
+          height: 34,
+          child: Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFFF59E0B),
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 2),
+            ),
+            child: const Icon(Icons.two_wheeler, color: Colors.white, size: 17),
           ),
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
         ),
-      );
-    }
+    ];
 
     final hasDestination = _selectedDestTitle != null && _calculatedFare != null;
 
     return Scaffold(
-      backgroundColor: Colors.transparent, // Ensures Google Map renders cleanly on Web
+      backgroundColor: Colors.transparent,
       bottomNavigationBar: isDesktopWeb ? null : _buildBottomNavigationBar(isDark),
       body: Stack(
         children: [
-          // ── 1. Full Screen Interactive Google Map ────────────────────────
+          // ── 1. Full Screen Interactive FlutterMap ────────────────────────
           Positioned.fill(
-            child: GoogleMap(
-              key: const ValueKey('payano_google_map_view'),
-              initialCameraPosition: CameraPosition(
-                target: LatLng(_currentLat, _currentLng),
-                zoom: 14.8,
+            child: FlutterMap(
+              key: const ValueKey('payano_flutter_map_view'),
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: LatLng(_currentLat, _currentLng),
+                initialZoom: 14.8,
+                onTap: (tapPosition, latLng) => _updatePickupLocation(latLng),
               ),
-              markers: markers,
-              polylines: _polylines,
-              myLocationEnabled: !kIsWeb,
-              myLocationButtonEnabled: false,
-              zoomControlsEnabled: false,
-              compassEnabled: true,
-              mapToolbarEnabled: false,
-              onMapCreated: (controller) => _mapController = controller,
-              onTap: (latLng) => _updatePickupLocation(latLng),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.example.payano_mobile',
+                ),
+                if (_routePoints.isNotEmpty)
+                  PolylineLayer(
+                    polylines: [
+                      Polyline(
+                        points: _routePoints,
+                        color: const Color(0xFF108A4E),
+                        strokeWidth: 5.0,
+                      ),
+                    ],
+                  ),
+                MarkerLayer(markers: markers),
+              ],
             ),
           ),
 

@@ -23,9 +23,6 @@
   <!-- Google Sign-In Client ID for Web -->
   <meta name="google-signin-client_id" content="481933006221-ono7cd7hnmaju022johlvornt50gb1ms.apps.googleusercontent.com">
 
-  <!-- Google Maps JavaScript API for Web -->
-  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBFtnso4MxBy37IzebKiWq3DtAjYkXov0U&libraries=places,geometry"></script>
-
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -204,13 +201,15 @@
       letter-spacing: 0.8px;
     }
 
-    /* Google Maps JS & Platform View — ensure map canvas fills 100% of container */
+    /* Mappls Web Platform View — ensure map canvas fills 100% of container */
     flt-platform-view,
     flt-platform-view > * {
       width: 100% !important;
       height: 100% !important;
     }
-    .gm-style {
+    .mappls-map,
+    .mapboxgl-map,
+    .maplibregl-map {
       width: 100% !important;
       height: 100% !important;
     }

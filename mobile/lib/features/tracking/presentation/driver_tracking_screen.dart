@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'dart:math' as math;
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../../../core/services/websocket_location_service.dart';
 import '../../../core/services/ride_service.dart';
@@ -52,9 +54,8 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
   late final LocationService _locationService = ref.read(locationServiceProvider);
 
   // ─── Map State ─────────────────────────────────────────────────────────────
-  GoogleMapController? _mapController;
-  final Set<Marker> _markers = {};
-  final Set<Polyline> _polylines = {};
+  final MapController _mapController = MapController();
+  List<LatLng> _routePoints = [];
 
   // ─── Timers & Streams ──────────────────────────────────────────────────────
   Timer? _locationPushTimer;
@@ -87,7 +88,6 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
         setState(() {
           _currentDriverLocation = LatLng(lat, lng);
         });
-        _rebuildMarkers();
         _fetchRoute();
       }
     } catch (e) {
@@ -100,16 +100,14 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
     _locationPushTimer?.cancel();
     _routeRecalculateTimer?.cancel();
     _positionStreamSub?.cancel();
-    _mapController?.dispose();
+    _mapController.dispose();
     _wsService.dispose();
     super.dispose();
   }
 
   // ─── Map Lifecycle ─────────────────────────────────────────────────────────
 
-  void _onMapCreated(GoogleMapController controller) {
-    _mapController = controller;
-    _rebuildMarkers();
+  void _onMapReady() {
     _fetchRoute();
 
     // Connect to ride WebSocket room
@@ -124,58 +122,44 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
     });
   }
 
-  void _rebuildMarkers() {
-    final markers = <Marker>{};
-
-    // 1. Passenger pickup marker (Green)
-    markers.add(
+  List<Marker> _buildMarkers() {
+    final markers = <Marker>[
       Marker(
-        markerId: const MarkerId('pickup_marker'),
-        position: widget.pickupLocation,
-        infoWindow: InfoWindow(
-          title: 'Pickup Point',
-          snippet: widget.passengerName,
-        ),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+        point: widget.pickupLocation,
+        width: 38,
+        height: 38,
+        child: const Icon(Icons.location_on, color: Color(0xFF10B981), size: 36),
       ),
-    );
-
-    // 2. Dropoff destination marker (Red)
-    markers.add(
       Marker(
-        markerId: const MarkerId('dropoff_marker'),
-        position: widget.dropoffLocation,
-        infoWindow: InfoWindow(
-          title: 'Drop-off Destination',
-          snippet: widget.dropoffAddress.split(',').first,
-        ),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+        point: widget.dropoffLocation,
+        width: 38,
+        height: 38,
+        child: const Icon(Icons.flag_circle, color: Color(0xFFEF4444), size: 34),
       ),
-    );
+    ];
 
-    // 3. Driver live marker (Blue / Azure)
     if (_currentDriverLocation != null) {
       markers.add(
         Marker(
-          markerId: const MarkerId('driver_marker'),
-          position: _currentDriverLocation!,
-          rotation: _driverHeading,
-          infoWindow: const InfoWindow(
-            title: 'Your Location',
-            snippet: 'Payano Pilot',
+          point: _currentDriverLocation!,
+          width: 42,
+          height: 42,
+          child: Transform.rotate(
+            angle: _driverHeading * math.pi / 180,
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF1565C0),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2.5),
+                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 6)],
+              ),
+              child: const Icon(Icons.navigation_rounded, color: Colors.white, size: 20),
+            ),
           ),
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
         ),
       );
     }
-
-    if (mounted) {
-      setState(() {
-        _markers
-          ..clear()
-          ..addAll(markers);
-      });
-    }
+    return markers;
   }
 
   // ─── Route Calculation ─────────────────────────────────────────────────────
@@ -203,56 +187,26 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
 
   void _drawOrUpdatePolyline(List<LatLng> points) {
     if (points.isEmpty) return;
-    final isTrip = _currentStage == RideStage.inTrip;
-    final polyColor = isTrip ? const Color(0xFF10B981) : const Color(0xFF2563EB);
-
-    final polyline = Polyline(
-      polylineId: const PolylineId('driver_active_polyline'),
-      points: points,
-      color: polyColor,
-      width: 5,
-      startCap: Cap.roundCap,
-      endCap: Cap.roundCap,
-    );
-
     if (mounted) {
       setState(() {
-        _polylines
-          ..clear()
-          ..add(polyline);
+        _routePoints = points;
       });
       _fitMapBounds();
     }
   }
 
   void _fitMapBounds() {
-    if (_mapController == null) return;
     final points = <LatLng>[];
     if (_currentDriverLocation != null) points.add(_currentDriverLocation!);
     points.add(_currentStage == RideStage.inTrip ? widget.dropoffLocation : widget.pickupLocation);
 
     if (points.length < 2) return;
-
-    double minLat = points.first.latitude;
-    double maxLat = points.first.latitude;
-    double minLng = points.first.longitude;
-    double maxLng = points.first.longitude;
-
-    for (final p in points) {
-      if (p.latitude < minLat) minLat = p.latitude;
-      if (p.latitude > maxLat) maxLat = p.latitude;
-      if (p.longitude < minLng) minLng = p.longitude;
-      if (p.longitude > maxLng) maxLng = p.longitude;
-    }
-
-    final bounds = LatLngBounds(
-      southwest: LatLng(minLat, minLng),
-      northeast: LatLng(maxLat, maxLng),
-    );
-
-    _mapController?.animateCamera(
-      CameraUpdate.newLatLngBounds(bounds, 70),
-    );
+    try {
+      final bounds = LatLngBounds.fromPoints(points);
+      _mapController.fitCamera(
+        CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(70)),
+      );
+    } catch (_) {}
   }
 
   // ─── Real-Time Location Broadcasting ──────────────────────────────────────
@@ -278,12 +232,9 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
       setState(() {
         _currentDriverLocation = nextPoint;
       });
-      _rebuildMarkers();
-      _mapController?.animateCamera(
-        CameraUpdate.newCameraPosition(
-          CameraPosition(target: nextPoint, zoom: 16.0),
-        ),
-      );
+      try {
+        _mapController.move(nextPoint, 16.0);
+      } catch (_) {}
     }
   }
 
@@ -321,20 +272,33 @@ class _DriverTrackingScreenState extends ConsumerState<DriverTrackingScreen> {
     return Scaffold(
       body: Stack(
         children: [
-          // 1. GoogleMap
-          GoogleMap(
-            initialCameraPosition: CameraPosition(
-              target: widget.initialDriverLocation,
-              zoom: 14.8,
+          // 1. FlutterMap
+          FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: widget.initialDriverLocation,
+              initialZoom: 14.8,
+              onMapReady: _onMapReady,
             ),
-            markers: _markers,
-            polylines: _polylines,
-            onMapCreated: _onMapCreated,
-            myLocationEnabled: true,
-            myLocationButtonEnabled: false,
-            zoomControlsEnabled: false,
-            compassEnabled: true,
-            mapToolbarEnabled: false,
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.example.payano_mobile',
+              ),
+              if (_routePoints.isNotEmpty)
+                PolylineLayer(
+                  polylines: [
+                    Polyline(
+                      points: _routePoints,
+                      color: _currentStage == RideStage.inTrip
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFF2563EB),
+                      strokeWidth: 5.0,
+                    ),
+                  ],
+                ),
+              MarkerLayer(markers: _buildMarkers()),
+            ],
           ),
 
           // 2. Navigation Top Bar

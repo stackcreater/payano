@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/driver_card.dart';
 import '../domain/ride_notifier.dart';
@@ -33,44 +34,57 @@ class ActiveRideScreen extends ConsumerWidget {
       );
     }
 
+    final pickupLatLng = LatLng(currentRide.pickup.latitude, currentRide.pickup.longitude);
+    final destLatLng = LatLng(currentRide.destination.latitude, currentRide.destination.longitude);
+    final driverLatLng = LatLng(
+      rideState.assignedDriver?.latitude ?? (currentRide.pickup.latitude + 0.0025),
+      rideState.assignedDriver?.longitude ?? (currentRide.pickup.longitude + 0.0020),
+    );
+
     return Scaffold(
       body: Stack(
         children: [
-          // 1. Live Google Map with Real Coordinate Markers
-          GoogleMap(
-            initialCameraPosition: CameraPosition(
-              target: LatLng(currentRide.pickup.latitude, currentRide.pickup.longitude),
-              zoom: 14.5,
+          // 1. Live Map with Coordinate Markers
+          FlutterMap(
+            options: MapOptions(
+              initialCenter: pickupLatLng,
+              initialZoom: 14.5,
             ),
-            markers: {
-              Marker(
-                markerId: const MarkerId('pickup_marker'),
-                position: LatLng(currentRide.pickup.latitude, currentRide.pickup.longitude),
-                infoWindow: InfoWindow(title: 'Pickup', snippet: currentRide.pickup.address),
-                icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.example.payano_mobile',
               ),
-              Marker(
-                markerId: const MarkerId('dest_marker'),
-                position: LatLng(currentRide.destination.latitude, currentRide.destination.longitude),
-                infoWindow: InfoWindow(title: 'Destination', snippet: currentRide.destination.address),
-                icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+              MarkerLayer(
+                markers: [
+                  Marker(
+                    point: pickupLatLng,
+                    width: 38,
+                    height: 38,
+                    child: const Icon(Icons.location_on, color: Color(0xFF10B981), size: 36),
+                  ),
+                  Marker(
+                    point: destLatLng,
+                    width: 38,
+                    height: 38,
+                    child: const Icon(Icons.flag_circle, color: Color(0xFFEF4444), size: 34),
+                  ),
+                  Marker(
+                    point: driverLatLng,
+                    width: 40,
+                    height: 40,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1565C0),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2.5),
+                      ),
+                      child: const Icon(Icons.two_wheeler, color: Colors.white, size: 20),
+                    ),
+                  ),
+                ],
               ),
-              Marker(
-                markerId: const MarkerId('driver_marker'),
-                position: LatLng(
-                  rideState.assignedDriver?.latitude ?? (currentRide.pickup.latitude + 0.0025),
-                  rideState.assignedDriver?.longitude ?? (currentRide.pickup.longitude + 0.0020),
-                ),
-                infoWindow: InfoWindow(
-                  title: currentRide.driverName ?? 'Payano Driver',
-                  snippet: currentRide.driverVehicle?.modelName ?? 'Payano Moto',
-                ),
-                icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
-              ),
-            },
-            zoomControlsEnabled: false,
-            myLocationEnabled: false,
-            myLocationButtonEnabled: false,
+            ],
           ),
 
 

@@ -81,13 +81,14 @@ class LocationService {
     }
   }
 
-  /// Reverse geocode GPS coordinates to a human-readable street address using Google Maps API Key
+  /// Reverse geocode GPS coordinates to a human-readable street address using Mappls API
   Future<String> reverseGeocode(double lat, double lng) async {
-    // 1. Try Google Maps Geocoding API if key is present
-    final apiKey = AppConfig.googleMapsApiKey;
+    final apiKey = AppConfig.mapplsRestApiKey;
     if (apiKey.isNotEmpty) {
+      // 1. Try Mappls Reverse Geocode API
       try {
-        final url = 'https://maps.googleapis.com/maps/api/geocode/json?latlng=$lat,$lng&key=$apiKey';
+        final url =
+            'https://apis.mapmyindia.com/advancedmaps/v1/$apiKey/rev_geocode?lat=$lat&lng=$lng';
         final response = await _dio.get(url);
         if (response.statusCode == 200 && response.data is Map) {
           final results = response.data['results'] as List?;
@@ -99,10 +100,10 @@ class LocationService {
           }
         }
       } catch (e) {
-        debugPrint('Google reverse geocode error: $e');
+        debugPrint('Mappls reverse geocode error: $e');
       }
 
-      // Try Backend Node.js proxy geocode (to avoid Web CORS if running in browser)
+      // 2. Try Backend proxy geocode (avoids Web CORS if running in browser)
       try {
         final backendUrl = '${AppConfig.apiBaseUrl}/places/geocode?lat=$lat&lng=$lng';
         final response = await _dio.get(backendUrl);
@@ -115,7 +116,7 @@ class LocationService {
       } catch (_) {}
     }
 
-    // 2. Fallback to live GPS coordinate description if offline/reverse geocode fails
+    // 3. Fallback to live GPS coordinate description if offline/reverse geocode fails
     return 'Current Location (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})';
   }
 

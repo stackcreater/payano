@@ -24,7 +24,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, validator
 import jwt
 from dotenv import load_dotenv
-import googlemaps
+import urllib.request
 
 # Force UTF-8 output on Windows to avoid cp1252 encoding errors
 if sys.stdout.encoding != 'utf-8':
@@ -41,16 +41,11 @@ JWT_SECRET = os.getenv('JWT_SECRET', 'payano_jwt_secret_key_2026')
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', 'Admin@5645')
 PORT = int(os.getenv('PORT', os.getenv('FASTAPI_PORT', '8000')))
-GOOGLE_MAPS_API_KEY = os.getenv('GOOGLE_MAPS_API_KEY', '')
+MAPPLS_REST_API_KEY = os.getenv('MAPPLS_REST_API_KEY', 'lysefwrspgoakwmvfjbtodnlymvhkbyrsjwg')
 
-gmaps_client = None
 latest_ride_request = None
-if GOOGLE_MAPS_API_KEY and GOOGLE_MAPS_API_KEY != 'YOUR_GOOGLE_MAPS_API_KEY':
-    try:
-        gmaps_client = googlemaps.Client(key=GOOGLE_MAPS_API_KEY)
-        print("[OK] Google Maps Python SDK initialized")
-    except Exception as e:
-        print(f"[WARN] Failed to initialize Google Maps SDK: {e}")
+if MAPPLS_REST_API_KEY:
+    print("[OK] Mappls REST API Key configured")
 
 def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculates the great-circle distance between two points in km using Haversine formula."""
@@ -128,6 +123,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from blob_storage import blob_router
+app.include_router(blob_router)
 
 security = HTTPBearer(auto_error=False)
 
@@ -778,28 +776,22 @@ async def calculate_fare(req: FareRequest):
     duration_mins = 0.0
     calc_source = "haversine_fallback"
 
-    # 1. Process coordinates using Google Maps Distance Matrix API if provided
+    # 1. Process coordinates using Mappls Route Advanced API if provided
     if req.pickup_lat is not None and req.pickup_lng is not None and req.dropoff_lat is not None and req.dropoff_lng is not None:
-        origin = (req.pickup_lat, req.pickup_lng)
-        destination = (req.dropoff_lat, req.dropoff_lng)
-
-        if gmaps_client:
+        if MAPPLS_REST_API_KEY:
             try:
-                matrix = gmaps_client.distance_matrix(
-                    origins=[origin],
-                    destinations=[destination],
-                    mode="driving"
-                )
-                if matrix.get("status") == "OK" and matrix["rows"][0]["elements"][0].get("status") == "OK":
-                    elem = matrix["rows"][0]["elements"][0]
-                    distance_meters = elem["distance"]["value"]
-                    duration_seconds = elem["duration"]["value"]
-
-                    distance_km = round(distance_meters / 1000.0, 2)
-                    duration_mins = round(duration_seconds / 60.0, 1)
-                    calc_source = "google_maps"
+                coords = f"{req.pickup_lng},{req.pickup_lat};{req.dropoff_lng},{req.dropoff_lat}"
+                url = f"https://apis.mapmyindia.com/advancedmaps/v1/{MAPPLS_REST_API_KEY}/route_adv/driving/{coords}?overview=false"
+                r = urllib.request.Request(url, headers={"User-Agent": "PayanoBackend/1.0"})
+                with urllib.request.urlopen(r, timeout=5) as resp:
+                    mdata = json.loads(resp.read().decode())
+                    routes = mdata.get("routes") or []
+                    if routes:
+                        distance_km = round(float(routes[0].get("distance", 0)) / 1000.0, 2)
+                        duration_mins = round(float(routes[0].get("duration", 0)) / 60.0, 1)
+                        calc_source = "mappls"
             except Exception as e:
-                print(f"[WARN] Google Maps API request failed: {e}. Using Haversine fallback.")
+                print(f"[WARN] Mappls Route API failed: {e}. Using Haversine fallback.")
 
         if calc_source == "haversine_fallback":
             # Estimate driving distance with road network multiplier (~1.3x Haversine distance)
@@ -845,65 +837,76 @@ async def calculate_fare(req: FareRequest):
 # ═══════════════════════════════════════════════════════════════════════
 
 # -----------------------------------------------------------------------------
-# GOOGLE PLACES & GEOCODE PROXY (Avoids Web CORS restrictions)
+# MAPPLS PLACES, GEOCODE & DIRECTIONS PROXY (Avoids Web CORS restrictions)
 # -----------------------------------------------------------------------------
 @app.get("/places/autocomplete")
 async def places_autocomplete(input: str = "", lat: float = 11.6756, lng: float = 78.1470):
     if not input or not input.strip():
         return {"status": "success", "predictions": []}
-    
-    api_key = os.getenv("GOOGLE_MAPS_API_KEY", "AIzaSyCP7-I93FnLhfBbgFrkWUIxaQANJnoc_7U")
-    url = f"https://maps.googleapis.com/maps/api/place/autocomplete/json?input={urllib.parse.quote(input)}&location={lat},{lng}&radius=30000&components=country:in&key={api_key}"
+
+    api_key = os.getenv("MAPPLS_REST_API_KEY", MAPPLS_REST_API_KEY)
+    url = (
+        f"https://atlas.mapmyindia.com/api/places/autosuggest/json"
+        f"?query={urllib.parse.quote(input)}&location={lat},{lng}&region=IND&access_token={api_key}"
+    )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "PayanoBackend/1.0"})
         with urllib.request.urlopen(req, timeout=5) as response:
             data = json.loads(response.read().decode())
-            if data.get("status") == "OK" and "predictions" in data:
-                formatted = [
-                    {
-                        "place_id": p.get("place_id", ""),
-                        "description": p.get("description", ""),
-                        "main_text": p.get("structured_formatting", {}).get("main_text", p.get("description", "")),
-                        "secondary_text": p.get("structured_formatting", {}).get("secondary_text", "")
-                    }
-                    for p in data["predictions"]
-                ]
-                return {"status": "success", "predictions": formatted}
+            locations = data.get("suggestedLocations") or []
+            formatted = [
+                {
+                    "place_id": p.get("eLoc", ""),
+                    "description": f"{p.get('placeName', '')}, {p.get('placeAddress', '')}".strip(", "),
+                    "main_text": p.get("placeName", ""),
+                    "secondary_text": p.get("placeAddress", ""),
+                    "latitude": p.get("latitude"),
+                    "longitude": p.get("longitude"),
+                }
+                for p in locations
+            ]
+            return {"status": "success", "predictions": formatted}
     except Exception as e:
-        print(f"[WARN] Autocomplete failed: {e}")
+        print(f"[WARN] Mappls Autocomplete failed: {e}")
     return {"status": "success", "predictions": []}
 
 @app.get("/places/geocode")
 async def places_geocode(lat: float = None, lng: float = None, address: str = None, place_id: str = None):
-    api_key = os.getenv("GOOGLE_MAPS_API_KEY", "AIzaSyCP7-I93FnLhfBbgFrkWUIxaQANJnoc_7U")
-    target_url = None
-    if place_id:
-        target_url = f"https://maps.googleapis.com/maps/api/place/details/json?place_id={place_id}&fields=geometry,formatted_address&key={api_key}"
-    elif lat is not None and lng is not None:
-        target_url = f"https://maps.googleapis.com/maps/api/geocode/json?latlng={lat},{lng}&key={api_key}"
-    elif address:
-        target_url = f"https://maps.googleapis.com/maps/api/geocode/json?address={urllib.parse.quote(address)}&key={api_key}"
-    
-    if target_url:
-        try:
-            req = urllib.request.Request(target_url, headers={"User-Agent": "PayanoBackend/1.0"})
+    api_key = os.getenv("MAPPLS_REST_API_KEY", MAPPLS_REST_API_KEY)
+    try:
+        if lat is not None and lng is not None:
+            url = f"https://apis.mapmyindia.com/advancedmaps/v1/{api_key}/rev_geocode?lat={lat}&lng={lng}"
+            req = urllib.request.Request(url, headers={"User-Agent": "PayanoBackend/1.0"})
             with urllib.request.urlopen(req, timeout=5) as response:
                 data = json.loads(response.read().decode())
-                if place_id and "result" in data:
-                    res = data["result"]
-                    loc = res.get("geometry", {}).get("location", {"lat": 11.6756, "lng": 78.1470})
-                    return {"status": "success", "address": res.get("formatted_address", ""), "location": loc}
-                elif "results" in data and len(data["results"]) > 0:
-                    first = data["results"][0]
-                    loc = first.get("geometry", {}).get("location", {"lat": 11.6756, "lng": 78.1470})
-                    return {"status": "success", "address": first.get("formatted_address", ""), "location": loc}
-        except Exception as e:
-            print(f"[WARN] Geocode failed: {e}")
-            
+                results = data.get("results") or []
+                if results:
+                    return {
+                        "status": "success",
+                        "address": results[0].get("formatted_address", ""),
+                        "location": {"lat": lat, "lng": lng},
+                    }
+        elif address:
+            url = f"https://atlas.mapmyindia.com/api/places/geocode?address={urllib.parse.quote(address)}&access_token={api_key}"
+            req = urllib.request.Request(url, headers={"User-Agent": "PayanoBackend/1.0"})
+            with urllib.request.urlopen(req, timeout=5) as response:
+                data = json.loads(response.read().decode())
+                cop = data.get("copResults") or {}
+                if cop.get("latitude") is not None and cop.get("longitude") is not None:
+                    return {
+                        "status": "success",
+                        "address": cop.get("formattedAddress", address),
+                        "latitude": float(cop["latitude"]),
+                        "longitude": float(cop["longitude"]),
+                        "location": {"lat": float(cop["latitude"]), "lng": float(cop["longitude"])},
+                    }
+    except Exception as e:
+        print(f"[WARN] Mappls Geocode failed: {e}")
+
     return {
         "status": "success",
         "address": "Sona College of Technology, Junction Main Road, Salem",
-        "location": {"lat": 11.6756, "lng": 78.1470}
+        "location": {"lat": 11.6756, "lng": 78.1470},
     }
 
 @app.get("/routes/directions")
@@ -911,37 +914,36 @@ async def routes_directions(origin: str = "", destination: str = ""):
     if not origin or not destination:
         raise HTTPException(status_code=400, detail="origin and destination parameters required")
 
-    api_key = os.getenv("GOOGLE_MAPS_API_KEY", "AIzaSyCP7-I93FnLhfBbgFrkWUIxaQANJnoc_7U")
-    target_url = (
-        f"https://maps.googleapis.com/maps/api/directions/json"
-        f"?origin={urllib.parse.quote(origin)}"
-        f"&destination={urllib.parse.quote(destination)}"
-        f"&mode=driving&key={api_key}"
-    )
+    api_key = os.getenv("MAPPLS_REST_API_KEY", MAPPLS_REST_API_KEY)
     try:
+        o_parts = [p.strip() for p in origin.split(",")]
+        d_parts = [p.strip() for p in destination.split(",")]
+        if len(o_parts) != 2 or len(d_parts) != 2:
+            raise ValueError("origin and destination must be 'lat,lng'")
+        # Mappls expects lng,lat;lng,lat
+        coords = f"{o_parts[1]},{o_parts[0]};{d_parts[1]},{d_parts[0]}"
+        target_url = (
+            f"https://apis.mapmyindia.com/advancedmaps/v1/{api_key}/route_adv/driving/{coords}"
+            f"?geometries=polyline&overview=full"
+        )
         req = urllib.request.Request(target_url, headers={"User-Agent": "PayanoBackend/1.0"})
         with urllib.request.urlopen(req, timeout=8) as response:
             data = json.loads(response.read().decode())
-            if data.get("status") == "OK" and data.get("routes"):
-                route = data["routes"][0]
-                leg = route["legs"][0]
-                distance_km = round(leg["distance"]["value"] / 1000.0, 2)
-                duration_min = round(leg["duration"]["value"] / 60.0, 1)
-                overview_polyline = route.get("overview_polyline", {}).get("points", "")
+            routes = data.get("routes") or []
+            if routes:
+                route0 = routes[0]
+                distance_km = round(float(route0.get("distance", 0)) / 1000.0, 2)
+                duration_min = round(float(route0.get("duration", 0)) / 60.0, 1)
                 return {
                     "status": "success",
                     "distanceKm": distance_km,
                     "durationMinutes": duration_min,
-                    "polyline": overview_polyline,
-                    "startAddress": leg.get("start_address", ""),
-                    "endAddress": leg.get("end_address", ""),
+                    "polyline": route0.get("geometry", ""),
+                    "provider": "Mappls",
                 }
-            return {
-                "status": "error",
-                "message": data.get("error_message") or data.get("status") or "No route found",
-            }
+            return {"status": "error", "message": "No route found"}
     except Exception as e:
-        print(f"[WARN] Directions failed: {e}")
+        print(f"[WARN] Mappls Directions failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/rides/latest")

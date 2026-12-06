@@ -26,11 +26,9 @@ dependencies:
   # Google Sign-In
   google_sign_in: ^6.2.1
 
-  # Maps & Location
-  google_maps_flutter: ^2.10.0
-  google_maps_flutter_web: ^0.6.5
-
-  flutter_polyline_points: ^2.1.0
+  # Maps & Location (flutter_map + Mappls REST APIs)
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
   geolocator: ^13.0.2
   permission_handler: ^11.3.1
   geocoding: ^3.0.0
