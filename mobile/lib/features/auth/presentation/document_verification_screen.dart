@@ -4,9 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../shared/models/user_model.dart';
-import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -31,8 +30,9 @@ class _DocumentVerificationScreenState
   bool _isSubmitting = false;
   String? _error;
 
-  // Picked file paths / bytes per doc type
-  final Map<String, dynamic> _pickedFiles = {};
+  // Picked XFile per doc type (works across Android, iOS, and Web)
+  final Map<String, XFile> _pickedFiles = {};
+  final VerificationUploadService _uploadService = VerificationUploadService();
 
   static const _blue = Color(0xFF1565C0);
   static const _navy = Color(0xFF0D47A1);
@@ -82,18 +82,15 @@ class _DocumentVerificationScreenState
           await picker.pickImage(source: ImageSource.gallery, imageQuality: 80);
       if (file == null) return;
       setState(() {
-        if (kIsWeb) {
-          _pickedFiles[key] = file; // XFile for web
-        } else {
-          _pickedFiles[key] = File(file.path);
-        }
+        _pickedFiles[key] = file;
+        _error = null;
       });
     } catch (e) {
       setState(() => _error = 'Could not pick image: $e');
     }
   }
 
-  // ── Submit ────────────────────────────────────────────────────────────────
+  // ── Submit via FastAPI -> Upstash Blob -> Firestore ───────────────────────
 
   Future<void> _submit() async {
     if (!_allDocsPicked) {
@@ -111,49 +108,43 @@ class _DocumentVerificationScreenState
     try {
       final user = _user!;
       final uid = user.uid;
-      final collection = _isDriver ? 'drivers' : 'users';
+      final roleStr = _isDriver ? 'paakan' : 'payani';
 
-      // Build Firestore update
-      final Map<String, dynamic> update = {
-        'studentVerificationStatus': 'submitted',
-        'updatedAt': DateTime.now().toIso8601String(),
-      };
-
-      if (_isDriver) {
-        update['aadhaarStatus'] = 'uploaded';
-        update['licenseStatus'] = 'uploaded';
-        update['vehicleRcStatus'] = 'uploaded';
-        update['photoStatus'] = 'uploaded';
-        update['upiId'] = _upiCtrl.text.trim();
-        update['upiVerified'] = false;
-        update['verificationStatus'] = 'pending';
-      } else {
-        update['studentIdStatus'] = 'uploaded';
-        update['studentVerificationStatus'] = 'submitted';
+      for (final doc in _activeDocs) {
+        final xfile = _pickedFiles[doc.key]!;
+        await _uploadService.uploadDocument(
+          role: roleStr,
+          userId: uid,
+          docType: doc.key,
+          file: xfile,
+          upiId: _isDriver ? _upiCtrl.text.trim() : null,
+        );
       }
 
-      // Persist to Firestore
-      await FirebaseFirestore.instance
-          .collection(collection)
-          .doc(uid)
-          .set(update, SetOptions(merge: true));
+      // Update local auth state immediately so router guard allows /home or /driver/home
+      final updatedUser = _isDriver
+          ? user.copyWith(
+              aadhaarStatus: DocStatus.uploaded,
+              licenseStatus: DocStatus.uploaded,
+              vehicleRcStatus: DocStatus.uploaded,
+              photoStatus: DocStatus.uploaded,
+              upiId: _upiCtrl.text.trim(),
+              verificationStatus: 'pending',
+              studentVerificationStatus: 'submitted',
+            )
+          : user.copyWith(
+              studentIdStatus: DocStatus.uploaded,
+              studentVerificationStatus: 'submitted',
+            );
 
-      // Reload full profile into AuthService
-      await ref.read(authServiceProvider).reloadUser(uid);
+      ref.read(authStateProvider.notifier).updateProfile(updatedUser);
 
       if (!mounted) return;
-
-      // AuthStateNotifier will auto-update via stream.
-      // Redirect based on role.
-      if (_isDriver) {
-        context.go('/driver/home');
-      } else {
-        context.go('/home');
-      }
+      context.go(_isDriver ? '/driver/home' : '/home');
     } catch (e) {
       setState(() {
         _isSubmitting = false;
-        _error = 'Submission failed: $e';
+        _error = e.toString().replaceFirst('Exception: ', '');
       });
     }
   }
@@ -392,13 +383,12 @@ class _DocumentVerificationScreenState
   Widget _buildThumbnail(String key) {
     final f = _pickedFiles[key];
     if (f == null) return const Icon(Icons.image_outlined);
-    if (!kIsWeb && f is File) {
+    if (!kIsWeb) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        child: Image.file(f, fit: BoxFit.cover),
+        child: Image.file(File(f.path), fit: BoxFit.cover),
       );
     }
-    // Web: show check icon (no File access)
     return const Icon(Icons.check_circle, color: Colors.green, size: 28);
   }
 

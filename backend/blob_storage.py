@@ -17,7 +17,27 @@ from upstash_blob import AsyncBucket  # type: ignore
 
 # ─── Constants & Validation Rules ─────────────────────────────────────────────
 
-ALLOWED_ROLES = {"payani", "paagan"}
+ALLOWED_ROLES = {"payani", "paagan", "paakan", "rider", "driver"}
+
+
+def normalize_role(role: str) -> str:
+    """Normalize role to blob folder ('payani' or 'paagan') and reject invalid roles."""
+    normalized = (role or "").strip().lower()
+    if normalized in ("payani", "rider"):
+        return "payani"
+    if normalized in ("paagan", "paakan", "driver"):
+        return "paagan"
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Invalid role. Must be 'payani' (Rider) or 'paakan' (Driver).",
+    )
+
+
+def firestore_collection_for_role(norm_role: str) -> tuple[str, str]:
+    """Return (primary_collection, legacy_collection) for Firestore."""
+    if norm_role == "payani":
+        return ("payani", "users")
+    return ("paakan", "drivers")
 
 ALLOWED_CONTENT_TYPES: Dict[str, str] = {
     "image/jpeg": "jpg",
@@ -323,13 +343,14 @@ blob_router = APIRouter(prefix="/verifications", tags=["Verification Documents"]
 
 @blob_router.post("/register-upload")
 async def register_upload_documents(
-    role: str = Form(..., description="'payani' (Rider) or 'paagan' (Driver)"),
+    role: str = Form(..., description="'payani' (Rider) or 'paakan' (Driver)"),
     user_id: str = Form(...),
     doc_type: str = Form(..., description="e.g. student_id, driving_license, aadhaar, vehicle_rc"),
+    upi_id: Optional[str] = Form(None, description="Mandatory for paakan driver registration"),
     file: Optional[UploadFile] = File(None),
     files: Optional[List[UploadFile]] = File(None),
 ):
-    """Upload one or more verification documents under {role}/{user_id}/{doc_type}_{ts}.{ext}."""
+    """Upload verification documents to Upstash Blob and atomically save metadata to Firestore."""
     uploads: List[UploadFile] = []
     if file is not None:
         uploads.append(file)
@@ -342,15 +363,58 @@ async def register_upload_documents(
             detail="At least one file ('file' or 'files') must be provided.",
         )
 
-    uploaded_docs = []
+    uploaded_docs: List[Dict[str, Any]] = []
     for item in uploads:
         meta = await blob_service.upload_document(role, user_id, doc_type, item)
         uploaded_docs.append(meta)
 
+    norm_role = uploaded_docs[0]["role"]
+    safe_uid = uploaded_docs[0]["user_id"]
+    primary_col, legacy_col = firestore_collection_for_role(norm_role)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # Build Firestore metadata (never store raw files/base64, never mark 'verified' on upload)
+    doc_entry = {
+        "key": uploaded_docs[-1]["key"],
+        "contentType": uploaded_docs[-1]["content_type"],
+        "sizeBytes": uploaded_docs[-1]["size_bytes"],
+        "uploadedAt": uploaded_docs[-1]["uploaded_at"],
+    }
+    firestore_payload: Dict[str, Any] = {
+        "uid": safe_uid,
+        "role": "driver" if norm_role == "paagan" else "rider",
+        "verificationStatus": "pending",
+        "studentVerificationStatus": "submitted",
+        f"verificationFiles.{uploaded_docs[-1]['doc_type']}": doc_entry,
+        "updatedAt": now_iso,
+    }
+    if upi_id and upi_id.strip():
+        firestore_payload["upiId"] = upi_id.strip()
+
+    try:
+        from main import db_set
+        ok_primary = await db_set(primary_col, safe_uid, firestore_payload, merge=True)
+        await db_set(legacy_col, safe_uid, firestore_payload, merge=True)
+        if not ok_primary:
+            raise RuntimeError(f"Firestore write returned False for {primary_col}/{safe_uid}")
+    except Exception as e:
+        # Rollback uploaded blobs so no orphan/broken state remains
+        for doc in uploaded_docs:
+            try:
+                await blob_service.delete_document(doc["key"])
+            except Exception:
+                pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to save verification metadata to Firestore (blob rolled back): {e}",
+        )
+
     return {
         "status": "success",
-        "role": uploaded_docs[0]["role"],
-        "user_id": uploaded_docs[0]["user_id"],
+        "collection": primary_col,
+        "role": norm_role,
+        "user_id": safe_uid,
+        "verificationStatus": "pending",
         "documents": uploaded_docs,
     }
 
