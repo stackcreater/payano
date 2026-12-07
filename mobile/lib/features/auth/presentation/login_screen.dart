@@ -73,32 +73,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     });
 
     try {
-      UserModel? user;
-      try {
-        user = await ref.read(authServiceProvider).directLogin(
-          username: identifier,
-          password: password,
-          role: _selectedRole,
-        );
-      } catch (e) {
-        final errStr = e.toString().toLowerCase();
-        if (errStr.contains('invalid password') ||
-            errStr.contains('invalid credentials') ||
-            errStr.contains('verify your password') ||
-            errStr.contains('401')) {
-          throw Exception('Invalid password. Please try again.');
-        }
-
-        // Auto-signup with user credentials if account does not exist
-        user = await ref.read(authServiceProvider).directSignup(
-          username: identifier.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '').toLowerCase(),
-          name: identifier,
-          phone: identifier.contains('@') ? '+919876543210' : (identifier.length >= 10 ? identifier : '+91$identifier'),
-          email: identifier.contains('@') ? identifier : '',
-          password: password,
-          role: _selectedRole,
-        );
-      }
+      final user = await ref.read(authServiceProvider).directLogin(
+        username: identifier,
+        password: password,
+        role: _selectedRole,
+      );
 
       if (mounted) {
         setState(() => _isLoading = false);

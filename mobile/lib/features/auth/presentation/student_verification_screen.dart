@@ -4,7 +4,9 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/app_button.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../shared/models/uploaded_file.dart';
@@ -102,7 +104,34 @@ class _StudentVerificationScreenState
     if (mounted) setState(() => _verifyProgress = 1);
     await Future.delayed(const Duration(milliseconds: 250));
     if (mounted) setState(() => _verifyProgress = 2);
-    await Future.delayed(const Duration(milliseconds: 300));
+
+    // Upload front & back ID files to Upstash Blob + Firestore
+    final user = ref.read(authServiceProvider).currentUser;
+    if (user != null) {
+      final uploadService = VerificationUploadService();
+      final roleStr = user.role == UserRole.driver ? 'paakan' : 'payani';
+      try {
+        if (_frontFile?.bytes != null) {
+          await uploadService.uploadDocument(
+            role: roleStr,
+            userId: user.uid,
+            docType: 'studentIdFront',
+            file: XFile.fromData(_frontFile!.bytes!, name: _frontFile!.name),
+          );
+        }
+        if (_backFile?.bytes != null) {
+          await uploadService.uploadDocument(
+            role: roleStr,
+            userId: user.uid,
+            docType: 'studentIdBack',
+            file: XFile.fromData(_backFile!.bytes!, name: _backFile!.name),
+          );
+        }
+      } catch (e) {
+        debugPrint('[StudentVerification] Blob upload warning: $e');
+      }
+    }
+
     if (mounted) setState(() => _verifyProgress = 3);
     await Future.delayed(const Duration(milliseconds: 350));
     if (mounted) {
@@ -310,13 +339,15 @@ class _StudentVerificationScreenState
                       ? AppColors.textSecondaryDark
                       : AppColors.textSecondaryLight),
               const SizedBox(width: 4),
-              Text(
-                'Your data is encrypted and used only for student verification.',
-                style: TextStyle(
-                    fontSize: 11,
-                    color: isDark
-                        ? AppColors.textSecondaryDark
-                        : AppColors.textSecondaryLight),
+              Flexible(
+                child: Text(
+                  'Your data is encrypted and used only for student verification.',
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: isDark
+                          ? AppColors.textSecondaryDark
+                          : AppColors.textSecondaryLight),
+                ),
               ),
             ],
           ),

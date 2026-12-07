@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../core/services/verification_upload_service.dart';
@@ -59,8 +60,10 @@ class _DocumentVerificationScreenState
       ];
 
   List<_DocItem> get _riderDocs => [
-        const _DocItem('studentId', 'Student / ID Card', Icons.school_outlined,
-            'Valid college or workplace ID'),
+        const _DocItem('studentIdFront', 'Student / ID Card (Front)',
+            Icons.school_outlined, 'Front side of college or workplace ID'),
+        const _DocItem('studentIdBack', 'Student / ID Card (Back)',
+            Icons.badge_outlined, 'Back side of college or workplace ID'),
       ];
 
   List<_DocItem> get _activeDocs => _isDriver ? _driverDocs : _riderDocs;
@@ -76,17 +79,88 @@ class _DocumentVerificationScreenState
   // ── Pick image ────────────────────────────────────────────────────────────
 
   Future<void> _pickImage(String key) async {
+    if (kIsWeb) {
+      await _pickFromSource(key, ImageSource.gallery);
+      return;
+    }
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined, color: _blue),
+                title: const Text('Take Photo'),
+                subtitle: const Text('Use your mobile camera'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickFromSource(key, ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined, color: _blue),
+                title: const Text('Upload Image'),
+                subtitle: const Text('Choose from gallery'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickFromSource(key, ImageSource.gallery);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.upload_file_outlined, color: _blue),
+                title: const Text('Choose File / Document'),
+                subtitle: const Text('Select PDF, PNG, or JPG'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickDocumentFile(key);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickFromSource(String key, ImageSource source) async {
     try {
       final picker = ImagePicker();
-      final XFile? file =
-          await picker.pickImage(source: ImageSource.gallery, imageQuality: 80);
+      final XFile? file = await picker.pickImage(source: source, imageQuality: 80);
       if (file == null) return;
       setState(() {
         _pickedFiles[key] = file;
         _error = null;
       });
     } catch (e) {
-      setState(() => _error = 'Could not pick image: $e');
+      setState(() => _error = 'Could not access ${source == ImageSource.camera ? "camera" : "gallery"}: $e');
+    }
+  }
+
+  Future<void> _pickDocumentFile(String key) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg'],
+        withData: kIsWeb,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final picked = result.files.first;
+      final xfile = kIsWeb && picked.bytes != null
+          ? XFile.fromData(picked.bytes!, name: picked.name)
+          : XFile(picked.path!);
+      setState(() {
+        _pickedFiles[key] = xfile;
+        _error = null;
+      });
+    } catch (e) {
+      setState(() => _error = 'Could not pick file: $e');
     }
   }
 

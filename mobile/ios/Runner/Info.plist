@@ -6,6 +6,10 @@
 	<string>Payano uses your location to show nearby rides and provide live trip tracking.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Payano uses your location to provide real-time navigation and trip updates during active rides.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Payano needs camera access to capture verification documents and profile photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Payano needs photo library access to upload verification documents.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

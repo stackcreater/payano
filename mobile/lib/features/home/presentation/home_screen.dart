@@ -62,13 +62,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   // Curated Popular Destinations in Salem, Tamil Nadu
   static final List<Map<String, dynamic>> _recentDestinations = [
     {
-      'title': 'Sona College of Technology',
-      'subtitle': 'Junction Main Road, Salem, Tamil Nadu, India',
-      'lat': 11.6756,
-      'lng': 78.1470,
-      'isFavorite': true,
-    },
-    {
       'title': 'Salem Junction Railway Station',
       'subtitle': 'Suramangalam Main Road, Salem, Tamil Nadu, India',
       'lat': 11.6648,
