@@ -5,6 +5,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../shared/models/uploaded_file.dart';
 
@@ -57,6 +58,14 @@ class _StudentVerificationScreenState
 
   void _finishVerification() {
     final user = ref.read(authServiceProvider).currentUser;
+    if (user != null) {
+      ref.read(authStateProvider.notifier).updateProfile(
+            user.copyWith(
+              studentVerificationStatus: 'verified',
+              studentIdStatus: DocStatus.uploaded,
+            ),
+          );
+    }
     if (user != null && user.role == UserRole.driver) {
       if (user.verificationStatus != 'verified') {
         context.go('/driver/onboarding');

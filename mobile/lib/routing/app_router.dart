@@ -11,6 +11,7 @@ import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/signup_screen.dart';
 import '../features/auth/presentation/otp_screen.dart';
 import '../features/auth/presentation/profile_setup_screen.dart';
+import '../features/auth/presentation/student_verification_screen.dart';
 import '../core/widgets/desktop_auth_wrapper.dart';
 import '../features/home/presentation/home_screen.dart';
 import '../features/home/presentation/location_search_screen.dart';
@@ -56,6 +57,8 @@ const _publicRoutes = {
 // ── Routes that only need auth (no doc check) ─────────────────────────────────
 const _authOnlyRoutes = {
   '/verify-documents',
+  '/student-verification',
+  '/driver/onboarding',
   '/driver/upi-registration',
   '/profile-setup',
 };
@@ -126,6 +129,10 @@ class AppRouter {
         GoRoute(
           path: '/verify-documents',
           builder: (_, __) => const DocumentVerificationScreen(),
+        ),
+        GoRoute(
+          path: '/student-verification',
+          builder: (_, __) => const StudentVerificationScreen(),
         ),
 
         // ── Rider home ───────────────────────────────────────────────────
