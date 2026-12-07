@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -121,8 +123,12 @@ class ProfileScreen extends ConsumerWidget {
                         CircleAvatar(
                           radius: 30,
                           backgroundColor: AppColors.primary,
-                          backgroundImage: user?.profileImage.isNotEmpty == true && user!.profileImage.startsWith('http')
-                              ? NetworkImage(user.profileImage) as ImageProvider
+                          backgroundImage: (user?.profileImage.isNotEmpty == true)
+                              ? (user!.profileImage.startsWith('http')
+                                  ? NetworkImage(user.profileImage) as ImageProvider
+                                  : (!kIsWeb
+                                      ? FileImage(File(user.profileImage)) as ImageProvider
+                                      : null))
                               : null,
                           child: (user?.profileImage ?? '').isEmpty
                               ? const Icon(Icons.person, size: 36, color: Colors.black)

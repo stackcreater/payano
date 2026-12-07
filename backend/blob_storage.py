@@ -33,11 +33,9 @@ def normalize_role(role: str) -> str:
     )
 
 
-def firestore_collection_for_role(norm_role: str) -> tuple[str, str]:
-    """Return (primary_collection, legacy_collection) for Firestore."""
-    if norm_role == "payani":
-        return ("payani", "users")
-    return ("paakan", "drivers")
+def firestore_collection_for_role(norm_role: str) -> str:
+    """Return primary Firestore collection ('users' for payani, 'drivers' for paakan)."""
+    return "users" if norm_role == "payani" else "drivers"
 
 ALLOWED_CONTENT_TYPES: Dict[str, str] = {
     "image/jpeg": "jpg",
@@ -370,7 +368,7 @@ async def register_upload_documents(
 
     norm_role = uploaded_docs[0]["role"]
     safe_uid = uploaded_docs[0]["user_id"]
-    primary_col, legacy_col = firestore_collection_for_role(norm_role)
+    primary_col = firestore_collection_for_role(norm_role)
     now_iso = datetime.now(timezone.utc).isoformat()
 
     # Build Firestore metadata (never store raw files/base64, never mark 'verified' on upload)
@@ -394,7 +392,6 @@ async def register_upload_documents(
     try:
         from main import db_set
         ok_primary = await db_set(primary_col, safe_uid, firestore_payload, merge=True)
-        await db_set(legacy_col, safe_uid, firestore_payload, merge=True)
         if not ok_primary:
             raise RuntimeError(f"Firestore write returned False for {primary_col}/{safe_uid}")
     except Exception as e:

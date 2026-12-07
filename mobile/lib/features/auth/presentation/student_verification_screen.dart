@@ -4,9 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/app_button.dart';
-import 'package:image_picker/image_picker.dart';
 import '../../../core/services/auth_service.dart';
-import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../shared/models/uploaded_file.dart';
@@ -80,15 +78,8 @@ class _StudentVerificationScreenState
   }
 
   void _nextStep() {
-    if (_currentStep == 4) {
-      // Start verifying
-      setState(() => _currentStep = 5);
-      _runVerificationAnimation();
-    } else if (_currentStep == 6) {
-      _finishVerification();
-    } else if (_currentStep < 6) {
-      setState(() => _currentStep++);
-    }
+    // Go directly from the intro screen to DocumentVerificationScreen
+    context.go('/verify-documents');
   }
 
   void _prevStep() {
@@ -96,51 +87,6 @@ class _StudentVerificationScreenState
       setState(() => _currentStep--);
     } else {
       if (context.canPop()) context.pop();
-    }
-  }
-
-  void _runVerificationAnimation() async {
-    await Future.delayed(const Duration(milliseconds: 250));
-    if (mounted) setState(() => _verifyProgress = 1);
-    await Future.delayed(const Duration(milliseconds: 250));
-    if (mounted) setState(() => _verifyProgress = 2);
-
-    // Upload front & back ID files to Upstash Blob + Firestore
-    final user = ref.read(authServiceProvider).currentUser;
-    if (user != null) {
-      final uploadService = VerificationUploadService();
-      final roleStr = user.role == UserRole.driver ? 'paakan' : 'payani';
-      try {
-        if (_frontFile?.bytes != null) {
-          await uploadService.uploadDocument(
-            role: roleStr,
-            userId: user.uid,
-            docType: 'studentIdFront',
-            file: XFile.fromData(_frontFile!.bytes!, name: _frontFile!.name),
-          );
-        }
-        if (_backFile?.bytes != null) {
-          await uploadService.uploadDocument(
-            role: roleStr,
-            userId: user.uid,
-            docType: 'studentIdBack',
-            file: XFile.fromData(_backFile!.bytes!, name: _backFile!.name),
-          );
-        }
-      } catch (e) {
-        debugPrint('[StudentVerification] Blob upload warning: $e');
-      }
-    }
-
-    if (mounted) setState(() => _verifyProgress = 3);
-    await Future.delayed(const Duration(milliseconds: 350));
-    if (mounted) {
-      // Mark student as verified in backend
-      ref.read(authServiceProvider).updateStudentVerificationStatus('verified');
-      setState(() {
-        _verifyProgress = 4;
-        _currentStep = 6; // auto navigate to verified screen
-      });
     }
   }
 

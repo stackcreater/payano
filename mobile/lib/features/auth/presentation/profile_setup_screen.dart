@@ -6,6 +6,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 
 // Step 0: Profile form (Step 1 of 2)
 // Step 1: All set! (Step 2 of 2)
@@ -21,14 +22,27 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
   int _currentStep = 0;
   String? _selectedImage;
 
-  final TextEditingController _nameController =
-      TextEditingController(text: 'Rakshak M P');
+  final TextEditingController _nameController = TextEditingController();
   String? _selectedDepartment;
   String? _selectedYear;
   String? _selectedGender;
   final TextEditingController _emergencyContactController =
       TextEditingController();
   bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+    if (user != null) {
+      _nameController.text = user.name;
+      if (user.profileImage.isNotEmpty) _selectedImage = user.profileImage;
+      if (user.gender.isNotEmpty) _selectedGender = user.gender;
+      if (user.emergencyContacts.isNotEmpty) {
+        _emergencyContactController.text = user.emergencyContacts.first;
+      }
+    }
+  }
 
   final List<String> _departments = [
     'Computer Science',
