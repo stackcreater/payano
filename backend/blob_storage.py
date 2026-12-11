@@ -431,6 +431,33 @@ async def get_document_signed_url(
     }
 
 
+@blob_router.get("/status/{role}/{user_id}")
+async def get_verification_status(role: str, user_id: str):
+    """Retrieve real verification status and uploaded document metadata from Firestore."""
+    norm_role = normalize_role(role)
+    safe_uid = sanitize_segment(user_id, "user_id")
+    col = firestore_collection_for_role(norm_role)
+    from main import db_get
+    doc = await db_get(col, safe_uid)
+    if not doc:
+        return {
+            "status": "success",
+            "role": norm_role,
+            "user_id": safe_uid,
+            "verificationStatus": "not_started",
+            "studentVerificationStatus": "unverified",
+            "verificationFiles": {},
+        }
+    return {
+        "status": "success",
+        "role": norm_role,
+        "user_id": safe_uid,
+        "verificationStatus": doc.get("verificationStatus", "unverified"),
+        "studentVerificationStatus": doc.get("studentVerificationStatus", "unverified"),
+        "verificationFiles": doc.get("verificationFiles", {}),
+    }
+
+
 @blob_router.get("/{role}/{user_id}")
 async def list_user_verification_documents(
     role: str,

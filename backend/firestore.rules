@@ -46,6 +46,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Driver Applications Collection
+    match /driverApplications/{userId} {
+      allow read, create: if isOwner(userId) || isAdmin();
+      allow update: if (isOwner(userId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reviewedBy', 'reviewedAt'])) || isAdmin();
+    }
+
     // Support Tickets
     match /support_tickets/{ticketId} {
       allow read, create: if isAuthenticated();
