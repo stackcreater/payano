@@ -150,8 +150,8 @@ class AuthService {
     // 1. Try Backend REST API
     try {
       final dio = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 3),
-        receiveTimeout: const Duration(seconds: 3),
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 10),
       ));
       final response = await dio.post(
         '${AppConfig.apiBaseUrl}/auth/login',
@@ -269,13 +269,9 @@ class AuthService {
       }
     }
 
-    // 3. Fallback: create record directly in Cloud Firestore
-    return await directSignup(
-      username: username,
-      name: username,
-      phone: username.contains('@') ? '+919876543210' : (username.length >= 10 ? username : '+91$username'),
-      password: password,
-      role: role,
+    // 3. Never auto-signup during login
+    throw Exception(
+      'Account not found. Please check your username, email, or mobile number, or Sign Up.',
     );
   }
 
