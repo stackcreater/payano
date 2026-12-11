@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_text_field.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../shared/models/uploaded_file.dart';
 
@@ -19,19 +23,60 @@ class DriverOnboardingScreen extends ConsumerStatefulWidget {
 class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen> {
   int _currentStep = 0; // 0: Eligibility, 1: Vehicle Details, 2: Upload Documents, 3: Review Application
 
+  final VerificationUploadService _uploadService = VerificationUploadService();
+  String? _dlStorageKey;
+  String? _rcStorageKey;
+  String? _insuranceStorageKey;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final user = ref.read(authServiceProvider).currentUser;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
       if (user != null && user.role == UserRole.driver) {
-        if (user.studentVerificationStatus != 'verified') {
-          context.go('/student-verification');
-        } else if (user.verificationStatus == 'verified') {
-          context.go('/driver/documents');
+        if (user.verificationStatus == 'verified') {
+          context.go('/driver/home');
+          return;
         }
+        await _loadSavedDraft(user.uid);
       }
     });
+  }
+
+  Future<void> _loadSavedDraft(String uid) async {
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('driverApplications')
+          .doc(uid)
+          .get();
+      if (!doc.exists || doc.data() == null || !mounted) return;
+      final data = doc.data()!;
+      final vehicle = data['vehicle'] as Map<String, dynamic>?;
+      final docs = data['documents'] as Map<String, dynamic>?;
+      setState(() {
+        if (vehicle != null) {
+          _selectedVehicleType = vehicle['vehicleType'] ?? _selectedVehicleType;
+          if ((vehicle['makeModel'] ?? '').toString().isNotEmpty) {
+            _makeModelController.text = vehicle['makeModel'];
+          }
+          if ((vehicle['registrationNumber'] ?? '').toString().isNotEmpty) {
+            _regNumController.text = vehicle['registrationNumber'];
+          }
+          if ((vehicle['colour'] ?? '').toString().isNotEmpty) {
+            _colorController.text = vehicle['colour'];
+          }
+        }
+        if (docs != null) {
+          _dlUploaded = docs['drivingLicence'] != null;
+          _rcUploaded = docs['registrationCertificate'] != null;
+          _insuranceUploaded = docs['insuranceCertificate'] != null;
+        }
+        final status = data['applicationStatus']?.toString();
+        if (status == 'submitted' || status == 'under_review') {
+          _currentStep = 5;
+        }
+      });
+    } catch (_) {}
   }
 
   // Step 1 State: Eligibility
@@ -84,6 +129,32 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
         rcDocNumber: _rcNumController.text.trim(),
         insuranceDocNumber: _insuranceNumController.text.trim(),
       );
+
+      final uid = (ref.read(currentUserProvider) ?? authService.currentUser)?.uid;
+      if (uid != null && uid.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance.collection('driverApplications').doc(uid).set({
+            'userId': uid,
+            'applicationStatus': 'submitted',
+            'currentStep': 'submitted',
+            'vehicle': {
+              'vehicleType': _selectedVehicleType.toLowerCase(),
+              'makeModel': _makeModelController.text.trim(),
+              'registrationNumber': _regNumController.text.trim().toUpperCase(),
+              'colour': _colorController.text.trim(),
+              'ownership': _ownership == 'Yes, I own it' ? 'self' : 'other',
+            },
+            if (_dlStorageKey != null || _rcStorageKey != null || _insuranceStorageKey != null)
+              'documents': {
+                if (_dlStorageKey != null) 'drivingLicence': {'storageKey': _dlStorageKey, 'uploadStatus': 'uploaded'},
+                if (_rcStorageKey != null) 'registrationCertificate': {'storageKey': _rcStorageKey, 'uploadStatus': 'uploaded'},
+                if (_insuranceStorageKey != null) 'insuranceCertificate': {'storageKey': _insuranceStorageKey, 'uploadStatus': 'uploaded'},
+              },
+            'submittedAt': FieldValue.serverTimestamp(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        } catch (_) {}
+      }
 
       if (mounted) {
         setState(() {
@@ -1000,38 +1071,65 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
   Future<void> _pickDriverDocument(String docType) async {
     try {
       final file = await AppUploadedFile.pickDocument();
-      if (file != null) {
-        final cleanBase = file.name.split('.').first.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
+      if (file == null) return;
+      if (file.size > 5 * 1024 * 1024) {
+        throw Exception('File exceeds 5 MB limit.');
+      }
 
-        setState(() {
-          if (docType == 'DL') {
-            _dlFile = file;
-            _dlUploaded = true;
-            _dlNumController.text = cleanBase.length >= 8
-                ? 'DL-${cleanBase.substring(0, cleanBase.length > 12 ? 12 : cleanBase.length)}'
-                : 'DL1420230048291';
-          } else if (docType == 'RC') {
-            _rcFile = file;
-            _rcUploaded = true;
-            _rcNumController.text = cleanBase.length >= 6
-                ? cleanBase.substring(0, cleanBase.length > 10 ? 10 : cleanBase.length)
-                : (_regNumController.text.isNotEmpty ? _regNumController.text.replaceAll(' ', '') : 'TN30AB4582');
-          } else if (docType == 'INSURANCE') {
-            _insuranceFile = file;
-            _insuranceUploaded = true;
-            _insuranceNumController.text = 'POL-${cleanBase.length >= 6 ? cleanBase.substring(0, cleanBase.length > 10 ? 10 : cleanBase.length) : '94827103'}';
-          }
-        });
+      final uid = (ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser)?.uid ?? 'driver_tmp';
+      final blobDocType = docType == 'DL'
+          ? 'driving_licence'
+          : (docType == 'RC' ? 'registration_certificate' : 'insurance_certificate');
 
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('✓ ${file.name} attached & document details auto-filled!'),
-              backgroundColor: const Color(0xFF10B981),
-              duration: const Duration(seconds: 2),
-            ),
-          );
+      String? uploadedKey;
+      if (file.bytes != null) {
+        final res = await _uploadService.uploadDocument(
+          role: 'paakan',
+          userId: uid,
+          docType: blobDocType,
+          file: XFile.fromData(file.bytes!, name: file.name),
+        );
+        final docs = res['documents'] as List?;
+        if (docs != null && docs.isNotEmpty) {
+          uploadedKey = docs.first['key']?.toString();
         }
+      }
+
+      final cleanBase = file.name.split('.').first.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
+
+      setState(() {
+        if (docType == 'DL') {
+          _dlFile = file;
+          _dlUploaded = true;
+          _dlStorageKey = uploadedKey;
+          if (_dlNumController.text.isEmpty && cleanBase.isNotEmpty) {
+            _dlNumController.text = cleanBase;
+          }
+        } else if (docType == 'RC') {
+          _rcFile = file;
+          _rcUploaded = true;
+          _rcStorageKey = uploadedKey;
+          if (_rcNumController.text.isEmpty && cleanBase.isNotEmpty) {
+            _rcNumController.text = cleanBase;
+          }
+        } else if (docType == 'INSURANCE') {
+          _insuranceFile = file;
+          _insuranceUploaded = true;
+          _insuranceStorageKey = uploadedKey;
+          if (_insuranceNumController.text.isEmpty && cleanBase.isNotEmpty) {
+            _insuranceNumController.text = cleanBase;
+          }
+        }
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✓ ${file.name} uploaded to Blob Storage!'),
+            backgroundColor: const Color(0xFF10B981),
+            duration: const Duration(seconds: 2),
+          ),
+        );
       }
     } catch (e) {
       if (mounted) {

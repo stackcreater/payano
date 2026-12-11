@@ -95,10 +95,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final user = ref.read(authServiceProvider).currentUser;
-      if (user != null && user.role == UserRole.rider && user.studentVerificationStatus != 'verified') {
-        context.go('/student-verification');
-      }
       _fetchLiveLocation();
       _startDriverLocationStream();
     });

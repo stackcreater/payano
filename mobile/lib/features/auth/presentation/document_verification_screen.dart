@@ -29,6 +29,7 @@ class _DocumentVerificationScreenState
   final _upiFormKey = GlobalKey<FormState>();
 
   bool _isSubmitting = false;
+  bool _showDriverReview = false;
   String? _error;
 
   // Picked XFile per doc type (works across Android, iOS, and Web)
@@ -184,16 +185,19 @@ class _DocumentVerificationScreenState
       final uid = user.uid;
       final roleStr = _isDriver ? 'paakan' : 'payani';
 
-      for (final doc in _activeDocs) {
-        final xfile = _pickedFiles[doc.key]!;
-        await _uploadService.uploadDocument(
-          role: roleStr,
-          userId: uid,
-          docType: doc.key,
-          file: xfile,
-          upiId: _isDriver ? _upiCtrl.text.trim() : null,
-        );
-      }
+      // Upload all documents in parallel for fast submission
+      await Future.wait(
+        _activeDocs.map((doc) {
+          final xfile = _pickedFiles[doc.key]!;
+          return _uploadService.uploadDocument(
+            role: roleStr,
+            userId: uid,
+            docType: doc.key,
+            file: xfile,
+            upiId: _isDriver ? _upiCtrl.text.trim() : null,
+          );
+        }),
+      );
 
       // Update local auth state immediately so router guard allows /home or /driver/home
       final updatedUser = _isDriver
@@ -214,6 +218,13 @@ class _DocumentVerificationScreenState
       ref.read(authStateProvider.notifier).updateProfile(updatedUser);
 
       if (!mounted) return;
+      if (_isDriver && !_showDriverReview) {
+        setState(() {
+          _isSubmitting = false;
+          _showDriverReview = true;
+        });
+        return;
+      }
       context.go(_isDriver ? '/driver/home' : '/home');
     } catch (e) {
       setState(() {
@@ -251,10 +262,14 @@ class _DocumentVerificationScreenState
                         children: [
                           const SizedBox(height: 8),
                           if (_error != null) _buildError(),
-                          ..._activeDocs.map((doc) => _buildDocCard(doc)),
-                          if (isDriver) ...[
-                            const SizedBox(height: 20),
-                            _buildUpiSection(),
+                          if (isDriver && _showDriverReview)
+                            _buildDriverReviewCard(user!)
+                          else ...[
+                            ..._activeDocs.map((doc) => _buildDocCard(doc)),
+                            if (isDriver) ...[
+                              const SizedBox(height: 20),
+                              _buildUpiSection(),
+                            ],
                           ],
                           const SizedBox(height: 28),
                           _buildSubmitButton(),
@@ -541,6 +556,61 @@ class _DocumentVerificationScreenState
     );
   }
 
+  Widget _buildDriverReviewCard(UserModel user) {
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Review Your Application',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _navy)),
+              TextButton.icon(
+                onPressed: () => setState(() => _showDriverReview = false),
+                icon: const Icon(Icons.edit, size: 16),
+                label: const Text('Edit'),
+              ),
+            ],
+          ),
+          const Divider(),
+          Text('Name: ${user.name}', style: const TextStyle(fontSize: 14)),
+          const SizedBox(height: 4),
+          Text('Phone: ${user.phone}', style: const TextStyle(fontSize: 14)),
+          if (user.email.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text('Email: ${user.email}', style: const TextStyle(fontSize: 14)),
+          ],
+          const SizedBox(height: 4),
+          Text('UPI ID: ${_upiCtrl.text.trim()}',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _blue)),
+          const SizedBox(height: 12),
+          const Text('Uploaded Documents',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          ..._activeDocs.map((d) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    const Icon(Icons.check_circle, color: Colors.green, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('${d.title} (${_pickedFiles[d.key]?.name ?? "Uploaded"})',
+                        style: const TextStyle(fontSize: 13))),
+                  ],
+                ),
+              )),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSubmitButton() {
     return SizedBox(
       width: double.infinity,
@@ -561,9 +631,11 @@ class _DocumentVerificationScreenState
                 child: CircularProgressIndicator(
                     strokeWidth: 2.5, color: Colors.white),
               )
-            : const Text(
-                'Submit Documents →',
-                style: TextStyle(
+            : Text(
+                _isDriver && _showDriverReview
+                    ? 'Submit Application →'
+                    : 'Submit Documents →',
+                style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
                     color: Colors.white),

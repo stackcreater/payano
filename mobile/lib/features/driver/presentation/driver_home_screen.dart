@@ -33,14 +33,6 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final user = ref.read(authServiceProvider).currentUser;
-      if (user != null && user.role == UserRole.driver) {
-        if (user.studentVerificationStatus != 'verified') {
-          context.go('/student-verification');
-        } else if (user.verificationStatus != 'verified') {
-          context.go('/driver/onboarding');
-        }
-      }
       _loadSurgeStatus();
     });
   }
