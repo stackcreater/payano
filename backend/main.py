@@ -10,6 +10,9 @@ import json
 import math
 import random
 import string
+import hashlib
+import hmac
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Any
 from contextlib import asynccontextmanager
@@ -506,6 +509,30 @@ async def db_find_user(collection: str, identifier: str) -> Optional[dict]:
 # ═══════════════════════════════════════════════════════════════════════
 # AUTH ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════
+def _hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000)
+    return f"pbkdf2_sha256${salt}${dk.hex()}"
+
+def _verify_password(plain: str, user_doc: dict) -> bool:
+    stored_hash = user_doc.get('passwordHash', '')
+    if stored_hash and stored_hash.startswith('pbkdf2_sha256$'):
+        parts = stored_hash.split('$')
+        if len(parts) == 3:
+            _, salt, expected_hex = parts
+            dk = hashlib.pbkdf2_hmac('sha256', plain.encode('utf-8'), salt.encode('utf-8'), 100000)
+            return hmac.compare_digest(dk.hex(), expected_hex)
+    if stored_hash and stored_hash.startswith('sha256$'):
+        parts = stored_hash.split('$')
+        if len(parts) == 3:
+            _, salt, expected_hex = parts
+            digest = hashlib.sha256(f"{salt}:{plain}".encode('utf-8')).hexdigest()
+            return hmac.compare_digest(digest, expected_hex)
+    stored_pw = user_doc.get('password', '')
+    if stored_pw:
+        return hmac.compare_digest(str(stored_pw), plain)
+    return False
+
 @app.post("/auth/signup")
 async def signup(req: SignupRequest):
     if not req.username or not req.name or not req.phone or not req.password:
@@ -513,7 +540,7 @@ async def signup(req: SignupRequest):
 
     collection = get_collection(req.role)
 
-    # Check if user already exists
+    # Check if user already exists (Signup duplicate detection ONLY)
     existing = await db_find_user(collection, req.username)
     if not existing:
         for p in get_phone_variants(req.phone):
@@ -521,34 +548,32 @@ async def signup(req: SignupRequest):
             if existing:
                 break
     if not existing and req.email:
-        existing = await db_query_where(collection, 'email', req.email)
+        existing = await db_query_where(collection, 'email', req.email.strip().lower())
+        if not existing:
+            existing = await db_query_where(collection, 'email', req.email.strip())
 
     if existing:
-        stored_pw = existing.get('password', '')
-        if stored_pw and stored_pw == req.password:
-            uid = existing.get('_id', existing.get('uid', existing.get('userId', '')))
-            token = create_token({"uid": uid, "username": existing.get('username', req.username), "phone": existing.get('phone', req.phone), "role": req.role})
-            response_data = {k: v for k, v in existing.items() if k not in ('password', '_id')}
-            if 'uid' not in response_data:
-                response_data['uid'] = uid
-            return {"status": "success", "message": "Account already exists. Logged in successfully!", "token": token, "user": response_data}
-        else:
-            raise HTTPException(status_code=400, detail="An account with this mobile number or email already exists. Please log in with your password.")
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this username, email, or mobile number already exists. Please log in."
+        )
 
     uid = uid_generator('usr')
     now = datetime.now(timezone.utc).isoformat()
     phone_variants = get_phone_variants(req.phone)
     standard_phone = next((p for p in phone_variants if p.startswith('+91')), req.phone)
+    password_hash = _hash_password(req.password)
 
     if req.role == 'driver':
         user_data = {
             "id": f"drv_{uid}",
+            "uid": uid,
             "userId": uid,
-            "username": req.username,
-            "name": req.name,
+            "username": req.username.strip(),
+            "name": req.name.strip(),
             "phone": standard_phone,
-            "password": req.password,
-            "email": req.email,
+            "passwordHash": password_hash,
+            "email": req.email.strip().lower(),
             "isOnline": True,
             "isAvailable": True,
             "vehicle": {
@@ -560,24 +585,26 @@ async def signup(req: SignupRequest):
             "rating": 4.8,
             "todayEarnings": 0.0,
             "role": "driver",
-            "verificationStatus": "unverified",
-            "studentVerificationStatus": "unverified",
+            "verificationStatus": "not_submitted",
+            "studentVerificationStatus": "not_submitted",
+            "verificationUpdatedAt": now,
             "createdAt": now,
         }
     else:
         user_data = {
             "uid": uid,
-            "username": req.username,
-            "name": req.name,
+            "username": req.username.strip(),
+            "name": req.name.strip(),
             "phone": standard_phone,
-            "password": req.password,
-            "email": req.email,
+            "passwordHash": password_hash,
+            "email": req.email.strip().lower(),
             "role": "rider",
             "rating": 5.0,
-            "walletBalance": 250.0,
+            "walletBalance": 0.0,
             "savedLocations": [],
-            "verificationStatus": "verified",
-            "studentVerificationStatus": "verified",
+            "verificationStatus": "not_submitted",
+            "studentVerificationStatus": "not_submitted",
+            "verificationUpdatedAt": now,
             "profileSetupCompleted": False,
             "createdAt": now,
         }
@@ -586,8 +613,8 @@ async def signup(req: SignupRequest):
 
     token = create_token({"uid": uid, "username": req.username, "phone": standard_phone, "role": req.role})
 
-    # Remove password from response
-    response_data = {k: v for k, v in user_data.items() if k != 'password'}
+    # Remove password fields from response
+    response_data = {k: v for k, v in user_data.items() if k not in ('password', 'passwordHash')}
 
     # Upstash Redis: cache user/driver profile & log action
     if req.role == 'driver':
@@ -684,20 +711,14 @@ async def login(req: LoginRequest):
 
     collection = get_collection(req.role)
     user_data = await db_find_user(collection, login_query)
+    if not user_data and '@' in login_query:
+        user_data = await db_query_where(collection, 'email', login_query.lower())
 
-    if not user_data:
-        role_label = "Driver" if req.role == "driver" else "Passenger"
-        raise HTTPException(
-            status_code=404,
-            detail=f"No {role_label} account found for '{login_query}'. Please check role selection or sign up."
-        )
+    invalid_msg = "Invalid username, email, mobile number, or password. Please try again."
+    if not user_data or not _verify_password(req.password, user_data):
+        raise HTTPException(status_code=401, detail=invalid_msg)
 
     uid = user_data.get('_id', user_data.get('uid', user_data.get('userId', '')))
-
-    # Validate password
-    stored_pw = user_data.get('password', '')
-    if stored_pw and stored_pw != req.password:
-        raise HTTPException(status_code=401, detail="Invalid password. Please try again.")
 
     token = create_token({
         "uid": uid,
@@ -706,8 +727,8 @@ async def login(req: LoginRequest):
         "role": user_data.get('role', req.role),
     })
 
-    # Remove password from response
-    response_data = {k: v for k, v in user_data.items() if k not in ('password', '_id')}
+    # Remove password fields from response
+    response_data = {k: v for k, v in user_data.items() if k not in ('password', 'passwordHash', '_id')}
     if 'uid' not in response_data:
         response_data['uid'] = uid
 

@@ -60,6 +60,19 @@ def test_register_upload_payani_and_paagan():
         assert key2.startswith("paagan/drv_9/driving_license_")
         assert key2.endswith(".jpg")
 
+        resp3 = client.post(
+            "/verifications/register-upload",
+            data={"role": "paakan", "user_id": "drv_10", "doc_type": "aadhaar"},
+            files={"file": ("aadhaar.png", io.BytesIO(b"\x89PNG\r\n\x1a\n"), "image/png")},
+        )
+        assert resp3.status_code == 200, resp3.text
+        body3 = resp3.json()
+        assert body3["role"] == "paagan"
+        assert body3["collection"] == "drivers"
+        key3 = body3["documents"][0]["key"]
+        assert key3.startswith("paagan/drv_10/aadhaar_")
+        assert key3.endswith(".png")
+
 
 def test_reject_invalid_role_type_and_oversized_file():
     resp = client.post(
