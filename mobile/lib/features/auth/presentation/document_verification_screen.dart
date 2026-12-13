@@ -1,11 +1,15 @@
 import 'dart:io';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import '../../../core/config/app_config.dart';
 import '../../../shared/models/user_model.dart';
+import '../../../core/services/auth_service.dart';
 import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
 
@@ -38,6 +42,20 @@ class _DocumentVerificationScreenState
 
   static const _blue = Color(0xFF1565C0);
   static const _navy = Color(0xFF0D47A1);
+
+  @override
+  void initState() {
+    super.initState();
+    // Pre-warm Render backend while user selects documents
+    Dio(BaseOptions(connectTimeout: const Duration(seconds: 10)))
+        .get(AppConfig.apiBaseUrl)
+        .catchError((_) => Response(requestOptions: RequestOptions()));
+    // Refresh authoritative verification status from Firestore
+    final uid = _user?.uid;
+    if (uid != null && uid.isNotEmpty) {
+      ref.read(authServiceProvider).reloadUser(uid, preferredRole: _user?.role);
+    }
+  }
 
   @override
   void dispose() {
@@ -133,7 +151,11 @@ class _DocumentVerificationScreenState
   Future<void> _pickFromSource(String key, ImageSource source) async {
     try {
       final picker = ImagePicker();
-      final XFile? file = await picker.pickImage(source: source, imageQuality: 80);
+      final XFile? file = await picker.pickImage(
+        source: source,
+        imageQuality: 65,
+        maxWidth: 1280,
+      );
       if (file == null) return;
       setState(() {
         _pickedFiles[key] = file;
@@ -172,9 +194,16 @@ class _DocumentVerificationScreenState
       setState(() => _error = 'Please upload all required documents');
       return;
     }
-    if (_isDriver) {
+    if (_isDriver && !_showDriverReview) {
       if (!(_upiFormKey.currentState?.validate() ?? false)) return;
+      // Show Review step immediately without uploading twice
+      setState(() {
+        _error = null;
+        _showDriverReview = true;
+      });
+      return;
     }
+
     setState(() {
       _isSubmitting = true;
       _error = null;
@@ -185,7 +214,7 @@ class _DocumentVerificationScreenState
       final uid = user.uid;
       final roleStr = _isDriver ? 'paakan' : 'payani';
 
-      // Upload all documents in parallel for fast submission
+      // Upload all documents in parallel (single pass)
       await Future.wait(
         _activeDocs.map((doc) {
           final xfile = _pickedFiles[doc.key]!;
@@ -199,6 +228,22 @@ class _DocumentVerificationScreenState
         }),
       );
 
+      final now = DateTime.now();
+      final nowIso = now.toIso8601String();
+      final col = _isDriver ? 'drivers' : 'users';
+      await FirebaseFirestore.instance.collection(col).doc(uid).set({
+        if (_isDriver) 'verificationStatus': 'pending',
+        if (!_isDriver) 'studentVerificationStatus': 'pending',
+        if (_isDriver) 'aadhaarStatus': 'uploaded',
+        if (_isDriver) 'licenseStatus': 'uploaded',
+        if (_isDriver) 'vehicleRcStatus': 'uploaded',
+        if (_isDriver) 'photoStatus': 'uploaded',
+        if (!_isDriver) 'studentIdStatus': 'uploaded',
+        if (_isDriver) 'upiId': _upiCtrl.text.trim(),
+        'rejectionReason': '',
+        'verificationUpdatedAt': nowIso,
+      }, SetOptions(merge: true));
+
       // Update local auth state immediately so router guard allows /home or /driver/home
       final updatedUser = _isDriver
           ? user.copyWith(
@@ -208,23 +253,21 @@ class _DocumentVerificationScreenState
               photoStatus: DocStatus.uploaded,
               upiId: _upiCtrl.text.trim(),
               verificationStatus: 'pending',
-              studentVerificationStatus: 'submitted',
+              studentVerificationStatus: 'pending',
+              rejectionReason: '',
+              verificationUpdatedAt: now,
             )
           : user.copyWith(
               studentIdStatus: DocStatus.uploaded,
-              studentVerificationStatus: 'submitted',
+              studentVerificationStatus: 'pending',
+              rejectionReason: '',
+              verificationUpdatedAt: now,
             );
 
+      ref.read(authServiceProvider).updateLocalUser(updatedUser);
       ref.read(authStateProvider.notifier).updateProfile(updatedUser);
 
       if (!mounted) return;
-      if (_isDriver && !_showDriverReview) {
-        setState(() {
-          _isSubmitting = false;
-          _showDriverReview = true;
-        });
-        return;
-      }
       context.go(_isDriver ? '/driver/home' : '/home');
     } catch (e) {
       setState(() {
@@ -243,8 +286,17 @@ class _DocumentVerificationScreenState
     final sw = MediaQuery.of(context).size.width;
     final cardW = sw > 480 ? 480.0 : sw;
 
+    if (user != null && (user.isVerificationApproved || user.isVerificationPending)) {
+      return _buildReadOnlyStatusScaffold(
+        user: user,
+        isDriver: isDriver,
+        cardW: cardW,
+        isApproved: user.isVerificationApproved,
+      );
+    }
+
     return PopScope(
-      canPop: false, // Block back navigation until docs submitted
+      canPop: user?.documentsSubmitted ?? false, // Block back navigation until docs submitted
       child: Scaffold(
         backgroundColor: Colors.white,
         body: SafeArea(
@@ -261,6 +313,8 @@ class _DocumentVerificationScreenState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const SizedBox(height: 8),
+                          if (user != null && user.isVerificationRejected)
+                            _buildRejectionBanner(user.rejectionReason),
                           if (_error != null) _buildError(),
                           if (isDriver && _showDriverReview)
                             _buildDriverReviewCard(user!)
@@ -640,6 +694,231 @@ class _DocumentVerificationScreenState
                     fontWeight: FontWeight.w700,
                     color: Colors.white),
               ),
+      ),
+    );
+  }
+
+  Widget _buildRejectionBanner(String reason) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFECACA)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Verification Rejected',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF991B1B),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  reason.isNotEmpty
+                      ? reason
+                      : 'Please upload clear documents and resubmit for verification.',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReadOnlyStatusScaffold({
+    required UserModel user,
+    required bool isDriver,
+    required double cardW,
+    required bool isApproved,
+  }) {
+    final title = isDriver ? 'Driver Verification' : 'Student Verification';
+    final statusLabel = isApproved ? 'Status: Verified' : 'Status: Pending Review';
+    final message = isApproved
+        ? (isDriver
+            ? 'Your driver documents have been successfully verified.'
+            : 'Your student identity has been successfully verified.')
+        : 'Your documents have been submitted and are currently under review.';
+
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Color(0xFF0F172A)),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go(isDriver ? '/driver/home' : '/home');
+            }
+          },
+        ),
+        title: Text(
+          title,
+          style: const TextStyle(
+            color: Color(0xFF0F172A),
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      body: SafeArea(
+        child: Center(
+          child: SizedBox(
+            width: cardW,
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 84,
+                    height: 84,
+                    decoration: BoxDecoration(
+                      color: isApproved
+                          ? const Color(0xFFDCFCE7)
+                          : const Color(0xFFFEF3C7),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      isApproved
+                          ? Icons.check_circle_rounded
+                          : Icons.hourglass_top_rounded,
+                      size: 46,
+                      color: isApproved
+                          ? const Color(0xFF16A34A)
+                          : const Color(0xFFD97706),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                      if (isApproved) ...[
+                        const SizedBox(width: 8),
+                        const Icon(
+                          Icons.check_circle,
+                          color: Color(0xFF16A34A),
+                          size: 22,
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: isApproved
+                          ? const Color(0xFFDCFCE7)
+                          : const Color(0xFFFEF3C7),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      statusLabel,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: isApproved
+                            ? const Color(0xFF15803D)
+                            : const Color(0xFFB45309),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      color: Color(0xFF475569),
+                      height: 1.5,
+                    ),
+                  ),
+                  const SizedBox(height: 32),
+                  if (!isApproved) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          await ref
+                              .read(authServiceProvider)
+                              .reloadUser(user.uid, preferredRole: user.role);
+                        },
+                        icon: const Icon(Icons.refresh_rounded, color: _blue),
+                        label: const Text(
+                          'Refresh Status',
+                          style: TextStyle(
+                            color: _blue,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: _blue),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton(
+                      onPressed: () {
+                        if (context.canPop()) {
+                          context.pop();
+                        } else {
+                          context.go(isDriver ? '/driver/home' : '/home');
+                        }
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _blue,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        elevation: 0,
+                      ),
+                      child: const Text(
+                        'Back to Home',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

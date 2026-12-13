@@ -324,7 +324,7 @@ class DriverFlowNotifier extends StateNotifier<DriverFlowState> {
               ),
             ],
             profile: DriverProfileData(
-              name: 'Rakshak M P',
+              name: 'Payano Rider',
               driverId: 'PAY12345',
               rating: 4.8,
               ridesCompleted: 120,

@@ -131,6 +131,10 @@ class AppTheme {
     brightness: Brightness.dark,
     primaryColor: AppColors.primary,
     scaffoldBackgroundColor: AppColors.backgroundDark,
+    textTheme: ThemeData.dark().textTheme.apply(
+          bodyColor: Colors.white,
+          displayColor: Colors.white,
+        ),
     colorScheme: const ColorScheme.dark(
       primary: AppColors.primaryLight,
       secondary: AppColors.secondary,

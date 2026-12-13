@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
 import '../../../shared/models/uploaded_file.dart';
 
 class DriverDocumentsScreen extends ConsumerStatefulWidget {
@@ -18,6 +20,7 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
   final TextEditingController _vehicleModelController = TextEditingController(text: 'Honda Activa 6G');
   final TextEditingController _regNumberController = TextEditingController(text: 'TN 30 AB 4582');
   
+  final VerificationUploadService _uploadService = VerificationUploadService();
   AppUploadedFile? _selectedFile;
   bool _isSaving = false;
   String? _successMessage;
@@ -48,6 +51,25 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
   }
 
   Future<void> _handleSaveUpdate() async {
+    if (_selectedFile == null || _selectedFile!.bytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select a document file (JPG, PNG, or PDF) to upload.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    if (_selectedFile!.size > 5 * 1024 * 1024) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('File exceeds the 5 MB limit.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _isSaving = true;
       _successMessage = null;
@@ -55,6 +77,29 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
 
     try {
       final authService = ref.read(authServiceProvider);
+      final uid = authService.currentUser?.uid;
+      if (uid == null || uid.isEmpty) {
+        throw Exception('User not signed in.');
+      }
+
+      final blobDocType = _selectedDocType.contains('Licence')
+          ? 'driving_licence'
+          : (_selectedDocType.contains('RC')
+              ? 'registration_certificate'
+              : 'insurance_certificate');
+
+      // 1. Upload document file to Upstash Blob Storage (never Firebase)
+      final uploadRes = await _uploadService.uploadDocument(
+        role: 'paakan',
+        userId: uid,
+        docType: blobDocType,
+        file: XFile.fromData(_selectedFile!.bytes!, name: _selectedFile!.name),
+      );
+      final docs = uploadRes['documents'] as List?;
+      final storageKey =
+          (docs != null && docs.isNotEmpty) ? docs.first['key']?.toString() : null;
+
+      // 2. Store only document details & Blob Storage key in Firebase
       await authService.submitDriverRegistration(
         vehicleType: 'Scooter',
         makeModel: _vehicleModelController.text.trim(),
@@ -64,12 +109,15 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
         dlDocNumber: _selectedDocType.contains('Licence') ? _docNumberController.text.trim() : 'DL123456789012',
         rcDocNumber: _selectedDocType.contains('RC') ? _docNumberController.text.trim() : 'TN30AB4582',
         insuranceDocNumber: _selectedDocType.contains('Insurance') ? _docNumberController.text.trim() : 'POL-1234567890',
+        dlStorageKey: _selectedDocType.contains('Licence') ? storageKey : null,
+        rcStorageKey: _selectedDocType.contains('RC') ? storageKey : null,
+        insuranceStorageKey: _selectedDocType.contains('Insurance') ? storageKey : null,
       );
 
       if (mounted) {
         setState(() {
           _isSaving = false;
-          _successMessage = '$_selectedDocType updated and verified successfully!';
+          _successMessage = '$_selectedDocType uploaded to Blob Storage and details saved!';
         });
 
         ScaffoldMessenger.of(context).showSnackBar(
@@ -78,7 +126,7 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
               children: [
                 const Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
                 const SizedBox(width: 8),
-                Expanded(child: Text('$_selectedDocType updated successfully!')),
+                Expanded(child: Text('$_selectedDocType uploaded & details saved!')),
               ],
             ),
             backgroundColor: const Color(0xFF10B981),
@@ -415,14 +463,6 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
                         final file = await AppUploadedFile.pickDocument();
                         if (file != null) {
                           setState(() => _selectedFile = file);
-                        } else {
-                          setState(() {
-                            _selectedFile = AppUploadedFile(
-                              name: '${_selectedDocType.replaceAll(' ', '_')}_updated.pdf',
-                              extension: 'pdf',
-                              size: 1024 * 320,
-                            );
-                          });
                         }
                       },
                       child: Container(

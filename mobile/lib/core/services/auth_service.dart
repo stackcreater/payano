@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -36,6 +39,11 @@ class AuthService {
   UserModel? get currentUser => _currentUser;
   bool get isAuthenticated => _currentUser != null;
 
+  void updateLocalUser(UserModel user) {
+    _currentUser = user;
+    _authStateController.add(_currentUser);
+  }
+
   void setTempSignupData({required String name, required String email}) {
     _tempName = name;
     _tempEmail = email;
@@ -44,40 +52,101 @@ class AuthService {
   AuthService() {
     _auth.authStateChanges().listen((User? firebaseUser) async {
       if (firebaseUser == null) {
-        _currentUser = null;
-        _authStateController.add(null);
+        // Only clear if no persisted direct-login session exists
+        const storage = FlutterSecureStorage();
+        final savedUid = await storage.read(key: 'user_uid');
+        if (savedUid == null || savedUid.isEmpty) {
+          _currentUser = null;
+          _authStateController.add(null);
+        }
       } else {
         await reloadUser(firebaseUser.uid);
       }
     });
+    _restorePersistedSession();
   }
 
-  Future<void> reloadUser(String uid) async {
+  Future<void> _restorePersistedSession() async {
     try {
-      // Try riders collection first
-      var doc = await _firestore.collection('users').doc(uid).get();
-      if (doc.exists && doc.data() != null) {
-        _currentUser = UserModel.fromMap({...doc.data()!, 'uid': uid});
-        _authStateController.add(_currentUser);
+      if (_auth.currentUser != null) {
+        await reloadUser(_auth.currentUser!.uid);
         return;
       }
+      const storage = FlutterSecureStorage();
+      final uid = await storage.read(key: 'user_uid');
+      final roleStr = await storage.read(key: 'user_role');
+      if (uid != null && uid.isNotEmpty) {
+        final preferred = roleStr == 'driver'
+            ? UserRole.driver
+            : (roleStr == 'admin' ? UserRole.admin : UserRole.rider);
+        await reloadUser(uid, preferredRole: preferred);
+      }
+    } catch (e) {
+      debugPrint('[AuthService] Session restore error: $e');
+    }
+  }
 
-      // Try drivers collection
-      doc = await _firestore.collection('drivers').doc(uid).get();
-      if (doc.exists && doc.data() != null) {
-        final data = doc.data()!;
-        // Use fromMap to get all doc-status fields correctly
-        _currentUser = UserModel.fromMap({
-          ...data,
-          'uid': uid,
-          'role': 'driver',
-        });
-        _authStateController.add(_currentUser);
-        return;
+  Future<void> reloadUser(String uid, {UserRole? preferredRole}) async {
+    try {
+      final collections = preferredRole == UserRole.driver
+          ? ['drivers', 'users']
+          : ['users', 'drivers'];
+      for (final col in collections) {
+        final doc = await _firestore.collection(col).doc(uid).get();
+        if (doc.exists && doc.data() != null) {
+          final data = doc.data()!;
+          _currentUser = UserModel.fromMap({
+            ...data,
+            'uid': uid,
+            if (col == 'drivers') 'role': 'driver',
+          });
+          _authStateController.add(_currentUser);
+          return;
+        }
       }
     } catch (e) {
       _authStateController.add(_currentUser);
     }
+  }
+
+  String _hashPassword(String password) {
+    final rng = Random.secure();
+    final saltBytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    final salt = saltBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final digest = sha256.convert(utf8.encode('$salt:$password')).toString();
+    return 'sha256\$$salt\$$digest';
+  }
+
+  bool _verifyPassword(String plain, Map<String, dynamic> data) {
+    final storedHash = data['passwordHash']?.toString() ?? '';
+    if (storedHash.startsWith('sha256\$')) {
+      final parts = storedHash.split('\$');
+      if (parts.length == 3) {
+        final salt = parts[1];
+        final expected = parts[2];
+        final actual = sha256.convert(utf8.encode('$salt:$plain')).toString();
+        return actual == expected;
+      }
+    }
+    final storedPassword = data['password']?.toString() ?? '';
+    if (storedPassword.isNotEmpty) {
+      return storedPassword == plain;
+    }
+    return false;
+  }
+
+  List<String> _phoneVariants(String rawInput) {
+    final raw = rawInput.trim();
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    final last10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+    final set = <String>{raw};
+    if (last10.isNotEmpty) {
+      set.add(last10);
+      set.add('+91$last10');
+      set.add('+91 $last10');
+      set.add('0$last10');
+    }
+    return set.where((s) => s.isNotEmpty).toList();
   }
 
   Future<bool> sendOtp(String phone) async {
@@ -165,114 +234,114 @@ class AuthService {
       if (response.statusCode == 200) {
         final data = response.data;
         final token = data['token'];
-        final userData = data['user'];
+        final userData = Map<String, dynamic>.from(data['user'] as Map);
+
+        final uid = (userData['uid'] ??
+                userData['userId'] ??
+                userData['id'] ??
+                'usr_${DateTime.now().millisecondsSinceEpoch}')
+            .toString();
 
         const storage = FlutterSecureStorage();
-        await storage.write(key: 'jwt_token', value: token);
+        await storage.write(key: 'jwt_token', value: token?.toString() ?? '');
+        await storage.write(key: 'user_uid', value: uid);
+        await storage.write(key: 'user_role', value: role == UserRole.driver ? 'driver' : 'rider');
 
-        final uid = userData['uid'] ??
-            userData['userId'] ??
-            userData['id'] ??
-            'usr_${DateTime.now().millisecondsSinceEpoch}';
-
-        _currentUser = UserModel(
-          uid: uid,
-          username: userData['username'] ?? username,
-          phone: userData['phone'] ?? '',
-          name: userData['name'] ?? username,
-          email: userData['email'] ?? '',
-          role: role,
-          rating: (userData['rating'] as num?)?.toDouble() ?? 5.0,
-          walletBalance: (userData['walletBalance'] ?? userData['todayEarnings'] as num?)?.toDouble() ?? 0.0,
-          verificationStatus: userData['verificationStatus'] ?? 'unverified',
-          studentVerificationStatus: userData['studentVerificationStatus'] ?? 'unverified',
-        );
+        _currentUser = UserModel.fromMap({
+          ...userData,
+          'uid': uid,
+          'role': role == UserRole.driver ? 'driver' : 'rider',
+        });
 
         _authStateController.add(_currentUser);
+        // Refresh from Firestore to ensure latest verification status
+        await reloadUser(uid, preferredRole: role);
         return _currentUser!;
       }
     } catch (e) {
-      if (e is DioException && e.response?.statusCode == 401) {
-        final msg = e.response?.data is Map
-            ? e.response?.data['detail'] ?? e.response?.data['message']
-            : null;
-        throw Exception(msg ?? 'Invalid credentials. Please verify your password.');
-      }
-      // Server offline: fallback to Cloud Firestore query
+      // Fall through to Cloud Firestore verification (never leak registration state)
+      debugPrint('[AuthService] Backend login fallback to Firestore: $e');
     }
 
-    // 2. Direct Cloud Firestore query
+    // 2. Direct Cloud Firestore query (supports username, email, or mobile variants)
+    const invalidMsg = 'Invalid username, email, mobile number, or password. Please try again.';
     try {
       final collection = role == UserRole.driver ? 'drivers' : 'users';
-      final cleanUsername = username.trim();
-      final cleanPhone = cleanUsername.startsWith('+') ? cleanUsername : '+91$cleanUsername';
+      final cleanInput = username.trim();
+      QueryDocumentSnapshot<Map<String, dynamic>>? matchedDoc;
 
-      QuerySnapshot<Map<String, dynamic>> query = await _firestore
-          .collection(collection)
-          .where('phone', isEqualTo: cleanPhone)
-          .limit(1)
-          .get()
-          .timeout(const Duration(seconds: 4));
-
-      if (query.docs.isEmpty) {
-        query = await _firestore
+      // A. Phone variants
+      for (final variant in _phoneVariants(cleanInput)) {
+        final q = await _firestore
             .collection(collection)
-            .where('username', isEqualTo: cleanUsername)
+            .where('phone', isEqualTo: variant)
             .limit(1)
             .get()
             .timeout(const Duration(seconds: 4));
+        if (q.docs.isNotEmpty) {
+          matchedDoc = q.docs.first;
+          break;
+        }
       }
 
-      if (query.docs.isEmpty && cleanUsername.contains('@')) {
-        query = await _firestore
+      // B. Username
+      if (matchedDoc == null) {
+        final q = await _firestore
             .collection(collection)
-            .where('email', isEqualTo: cleanUsername)
+            .where('username', isEqualTo: cleanInput)
             .limit(1)
             .get()
             .timeout(const Duration(seconds: 4));
+        if (q.docs.isNotEmpty) matchedDoc = q.docs.first;
       }
 
-      if (query.docs.isNotEmpty) {
-        final doc = query.docs.first;
-        final data = doc.data();
-        final uid = doc.id;
+      // C. Email (exact & lowercased)
+      if (matchedDoc == null && cleanInput.contains('@')) {
+        for (final emailVal in {cleanInput, cleanInput.toLowerCase()}) {
+          final q = await _firestore
+              .collection(collection)
+              .where('email', isEqualTo: emailVal)
+              .limit(1)
+              .get()
+              .timeout(const Duration(seconds: 4));
+          if (q.docs.isNotEmpty) {
+            matchedDoc = q.docs.first;
+            break;
+          }
+        }
+      }
 
-        final storedPassword = data['password']?.toString();
-        if (storedPassword != null && storedPassword.isNotEmpty && storedPassword != password) {
-          throw Exception('Invalid password. Please try again.');
+      if (matchedDoc != null) {
+        final data = matchedDoc.data();
+        final uid = matchedDoc.id;
+
+        if (!_verifyPassword(password, data)) {
+          throw Exception(invalidMsg);
         }
 
         const storage = FlutterSecureStorage();
         await storage.write(key: 'jwt_token', value: 'payano_jwt_${DateTime.now().millisecondsSinceEpoch}');
         await storage.write(key: 'user_uid', value: uid);
+        await storage.write(key: 'user_role', value: role == UserRole.driver ? 'driver' : 'rider');
 
-        _currentUser = UserModel(
-          uid: uid,
-          username: data['username'] ?? cleanUsername,
-          phone: data['phone'] ?? cleanPhone,
-          name: data['name'] ?? 'Payano User',
-          email: data['email'] ?? '',
-          profileImage: data['profileImage'] ?? '',
-          role: role,
-          rating: (data['rating'] as num?)?.toDouble() ?? (role == UserRole.driver ? 4.8 : 5.0),
-          walletBalance: (data['walletBalance'] ?? data['todayEarnings'] as num?)?.toDouble() ?? (role == UserRole.driver ? 0.0 : 250.0),
-          verificationStatus: data['verificationStatus'] ?? (role == UserRole.driver ? 'pending' : 'verified'),
-          studentVerificationStatus: data['studentVerificationStatus'] ?? 'unverified',
-        );
+        _currentUser = UserModel.fromMap({
+          ...data,
+          'uid': uid,
+          'role': role == UserRole.driver ? 'driver' : 'rider',
+        });
 
         _authStateController.add(_currentUser);
         return _currentUser!;
       }
     } catch (e) {
-      if (e.toString().toLowerCase().contains('invalid password')) {
+      if (e.toString().contains(invalidMsg)) {
         rethrow;
       }
+      debugPrint('[AuthService] Firestore login error: $e');
     }
 
-    // 3. Never auto-signup during login
-    throw Exception(
-      'Account not found. Please check your username, email, or mobile number, or Sign Up.',
-    );
+    // 3. Uniform invalid credentials message (never say Account not found / User already exists / Please Sign Up)
+    throw Exception(invalidMsg);
   }
 
   // Direct Cloud Firestore + Backend REST API Signup
@@ -327,11 +396,11 @@ class AuthService {
         final status = e.response?.statusCode;
         final data = e.response?.data;
         final msg = data is Map ? (data['message'] ?? data['detail']) : null;
-        if (status == 400 || status == 401 || status == 403) {
-          throw Exception(msg ?? 'Signup failed. Please verify your details.');
+        if (status == 400 || status == 401 || status == 403 || status == 409) {
+          throw Exception(msg ?? 'An account with these details already exists. Please log in.');
         }
       }
-      debugPrint('[AuthService] Backend server unreachable: $e. Writing directly to Cloud Firestore.');
+      debugPrint('[AuthService] Backend server unreachable: $e. Checking Firestore for duplicates.');
     }
 
     final effectiveUid = backendUserData?['uid'] ??
@@ -339,24 +408,53 @@ class AuthService {
         backendUserData?['id'] ??
         fallbackUid;
 
-    // 2. Direct Cloud Firestore Storage (Guaranteed Persistence)
+    // 2. Duplicate check in Firestore (when backend was unreachable) + Guaranteed Persistence
+    final collection = role == UserRole.driver ? 'drivers' : 'users';
+    if (backendUserData == null) {
+      try {
+        for (final variant in _phoneVariants(effectivePhone)) {
+          final q = await _firestore.collection(collection).where('phone', isEqualTo: variant).limit(1).get().timeout(const Duration(seconds: 4));
+          if (q.docs.isNotEmpty) {
+            throw Exception('An account with this mobile number already exists. Please log in.');
+          }
+        }
+        if (effectiveEmail.isNotEmpty) {
+          for (final emailVal in {effectiveEmail, effectiveEmail.toLowerCase()}) {
+            final q = await _firestore.collection(collection).where('email', isEqualTo: emailVal).limit(1).get().timeout(const Duration(seconds: 4));
+            if (q.docs.isNotEmpty) {
+              throw Exception('An account with this email already exists. Please log in.');
+            }
+          }
+        }
+        final uq = await _firestore.collection(collection).where('username', isEqualTo: effectiveUsername).limit(1).get().timeout(const Duration(seconds: 4));
+        if (uq.docs.isNotEmpty) {
+          throw Exception('An account with this username already exists. Please log in.');
+        }
+      } catch (dupErr) {
+        if (dupErr.toString().contains('already exists')) rethrow;
+      }
+    }
+
+    final passwordHash = _hashPassword(password);
     try {
       if (role == UserRole.driver) {
         final driverData = {
           'id': 'drv_$effectiveUid',
+          'uid': effectiveUid,
           'userId': effectiveUid,
           'username': effectiveUsername,
           'name': effectiveName,
           'phone': effectivePhone,
-          'email': effectiveEmail,
-          'password': password,
+          'email': effectiveEmail.toLowerCase(),
+          'passwordHash': passwordHash,
           'role': 'driver',
           'isOnline': true,
           'isAvailable': true,
           'rating': 4.8,
           'todayEarnings': 0.0,
-          'verificationStatus': 'pending',
-          'studentVerificationStatus': 'unverified',
+          'verificationStatus': 'not_submitted',
+          'studentVerificationStatus': 'not_submitted',
+          'verificationUpdatedAt': now,
           'createdAt': now,
           'updatedAt': now,
           'vehicle': {
@@ -377,14 +475,15 @@ class AuthService {
           'username': effectiveUsername,
           'name': effectiveName,
           'phone': effectivePhone,
-          'email': effectiveEmail,
-          'password': password,
+          'email': effectiveEmail.toLowerCase(),
+          'passwordHash': passwordHash,
           'role': 'rider',
           'rating': 5.0,
-          'walletBalance': 250.0,
+          'walletBalance': 0.0,
           'savedLocations': [],
-          'verificationStatus': 'verified',
-          'studentVerificationStatus': 'unverified',
+          'verificationStatus': 'not_submitted',
+          'studentVerificationStatus': 'not_submitted',
+          'verificationUpdatedAt': now,
           'profileSetupCompleted': false,
           'createdAt': now,
           'updatedAt': now,
@@ -399,12 +498,13 @@ class AuthService {
       // Offline fallback: data is queued by Firestore offline persistence
     }
 
-    // 3. Save local JWT session token
+    // 3. Save local JWT session token + uid + role
     final effectiveToken = token ?? 'payano_jwt_${DateTime.now().millisecondsSinceEpoch}';
     try {
       const storage = FlutterSecureStorage();
       await storage.write(key: 'jwt_token', value: effectiveToken);
       await storage.write(key: 'user_uid', value: effectiveUid);
+      await storage.write(key: 'user_role', value: role == UserRole.driver ? 'driver' : 'rider');
     } catch (_) {}
 
     // 4. Update memory state
@@ -413,12 +513,12 @@ class AuthService {
       username: effectiveUsername,
       phone: effectivePhone,
       name: effectiveName,
-      email: effectiveEmail,
+      email: effectiveEmail.toLowerCase(),
       role: role,
       rating: role == UserRole.driver ? 4.8 : 5.0,
-      walletBalance: role == UserRole.driver ? 0.0 : 250.0,
-      verificationStatus: role == UserRole.driver ? 'pending' : 'verified',
-      studentVerificationStatus: 'unverified',
+      walletBalance: 0.0,
+      verificationStatus: 'not_submitted',
+      studentVerificationStatus: 'not_submitted',
       profileSetupCompleted: false,
     );
 
@@ -582,22 +682,15 @@ class AuthService {
       final existingDoc = await _firestore.collection(collectionName).doc(uid).get();
 
       if (existingDoc.exists && existingDoc.data() != null) {
-        // Returning user — load their profile
-        if (role == UserRole.driver) {
-          final data = existingDoc.data()!;
-          _currentUser = UserModel(
-            uid: uid,
-            phone: data['phone'] ?? '',
-            name: data['name'] ?? name,
-            email: data['email'] ?? email,
-            profileImage: data['profileImage'] ?? photoUrl,
-            role: UserRole.driver,
-            rating: (data['rating'] as num?)?.toDouble() ?? 4.8,
-            walletBalance: (data['todayEarnings'] as num?)?.toDouble() ?? 0.0,
-          );
-        } else {
-          _currentUser = UserModel.fromMap(existingDoc.data()!);
-        }
+        // Returning user — load their full profile including verification status
+        final data = existingDoc.data()!;
+        _currentUser = UserModel.fromMap({
+          ...data,
+          'uid': uid,
+          if (role == UserRole.driver) 'role': 'driver',
+          if ((data['profileImage'] ?? '').toString().isEmpty && photoUrl.isNotEmpty)
+            'profileImage': photoUrl,
+        });
       } else {
         // New user — create their profile
         if (role == UserRole.driver) {
@@ -849,6 +942,9 @@ class AuthService {
     required String dlDocNumber,
     required String rcDocNumber,
     required String insuranceDocNumber,
+    String? dlStorageKey,
+    String? rcStorageKey,
+    String? insuranceStorageKey,
   }) async {
     final uid = _currentUser?.uid ?? 'usr_${DateTime.now().millisecondsSinceEpoch}';
     final name = _currentUser?.name ?? 'Payano Driver';
@@ -867,9 +963,21 @@ class AuthService {
       'color': color,
       'ownership': ownership,
       'documents': {
-        'drivingLicence': {'docNumber': dlDocNumber, 'status': 'Uploaded'},
-        'rc': {'docNumber': rcDocNumber, 'status': 'Uploaded'},
-        'insurance': {'docNumber': insuranceDocNumber, 'status': 'Uploaded'},
+        'drivingLicence': {
+          'docNumber': dlDocNumber,
+          'status': 'Uploaded',
+          if (dlStorageKey != null && dlStorageKey.isNotEmpty) 'storageKey': dlStorageKey,
+        },
+        'rc': {
+          'docNumber': rcDocNumber,
+          'status': 'Uploaded',
+          if (rcStorageKey != null && rcStorageKey.isNotEmpty) 'storageKey': rcStorageKey,
+        },
+        'insurance': {
+          'docNumber': insuranceDocNumber,
+          'status': 'Uploaded',
+          if (insuranceStorageKey != null && insuranceStorageKey.isNotEmpty) 'storageKey': insuranceStorageKey,
+        },
       },
     };
 
@@ -925,7 +1033,7 @@ class AuthService {
       // Ignore if firestore offline
     }
 
-    // Update local user state: Driver is verified once License, Vehicle, RC, & Insurance are submitted!
+    // Update local user state: documents submitted to Blob Storage, details saved to Firestore (pending review)
     _currentUser = UserModel(
       uid: uid,
       phone: phone,
@@ -934,8 +1042,10 @@ class AuthService {
       role: UserRole.driver,
       rating: 4.8,
       walletBalance: 0.0,
-      verificationStatus: 'verified',
-      studentVerificationStatus: _currentUser?.studentVerificationStatus ?? 'verified',
+      verificationStatus: 'pending',
+      licenseStatus: DocStatus.uploaded,
+      vehicleRcStatus: DocStatus.uploaded,
+      studentVerificationStatus: _currentUser?.studentVerificationStatus ?? 'pending',
       profileSetupCompleted: true,
     );
     _authStateController.add(_currentUser);
@@ -991,7 +1101,8 @@ class AuthService {
     if (_currentUser != null) {
       final collection = _currentUser!.role == UserRole.driver ? 'drivers' : 'users';
       await _firestore.collection(collection).doc(_currentUser!.uid).set({
-        'password': newPassword,
+        'passwordHash': _hashPassword(newPassword),
+        'password': FieldValue.delete(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
       return;
@@ -1010,6 +1121,8 @@ class AuthService {
     try {
       const storage = FlutterSecureStorage();
       await storage.delete(key: 'jwt_token');
+      await storage.delete(key: 'user_uid');
+      await storage.delete(key: 'user_role');
     } catch (_) {}
     _currentUser = null;
     _authStateController.add(null);

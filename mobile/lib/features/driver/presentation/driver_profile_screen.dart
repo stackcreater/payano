@@ -2,17 +2,38 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 import 'providers/driver_flow_provider.dart';
 
-class DriverProfileScreen extends ConsumerWidget {
+class DriverProfileScreen extends ConsumerStatefulWidget {
   const DriverProfileScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DriverProfileScreen> createState() => _DriverProfileScreenState();
+}
+
+class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+      if (user != null && user.uid.isNotEmpty) {
+        ref.read(authServiceProvider).reloadUser(user.uid, preferredRole: UserRole.driver);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final driverState = ref.watch(driverFlowProvider);
     final profile = driverState.profile;
+    final authUser = ref.watch(currentUserProvider) ?? ref.watch(authServiceProvider).currentUser;
+    final isApproved = authUser?.isVerificationApproved == true;
+    final isPending = authUser?.isVerificationPending == true;
+    final isRejected = authUser?.isVerificationRejected == true;
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF0B111E) : const Color(0xFFF8FAFC),
@@ -101,16 +122,38 @@ class DriverProfileScreen extends ConsumerWidget {
                                       ),
                                     ),
                                     const SizedBox(height: 6),
-                                    const Row(
+                                    Row(
                                       children: [
-                                        Icon(Icons.verified_rounded, color: Color(0xFF2563EB), size: 16),
-                                        SizedBox(width: 4),
+                                        Icon(
+                                          isApproved
+                                              ? Icons.check_circle
+                                              : (isRejected
+                                                  ? Icons.cancel_rounded
+                                                  : Icons.schedule_rounded),
+                                          color: isApproved
+                                              ? const Color(0xFF16A34A)
+                                              : (isRejected
+                                                  ? const Color(0xFFDC2626)
+                                                  : Colors.orange),
+                                          size: 16,
+                                        ),
+                                        const SizedBox(width: 4),
                                         Text(
-                                          'Verified Driver',
+                                          isApproved
+                                              ? 'Verified Driver'
+                                              : (isPending
+                                                  ? 'Verification Pending'
+                                                  : (isRejected
+                                                      ? 'Verification Rejected'
+                                                      : 'Not Verified')),
                                           style: TextStyle(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w700,
-                                            color: Color(0xFF2563EB),
+                                            color: isApproved
+                                                ? const Color(0xFF16A34A)
+                                                : (isRejected
+                                                    ? const Color(0xFFDC2626)
+                                                    : Colors.orange),
                                           ),
                                         ),
                                       ],
@@ -367,9 +410,25 @@ class DriverProfileScreen extends ConsumerWidget {
                         children: [
                           _buildAccountTile(
                             icon: Icons.verified_user_outlined,
-                            title: 'Documents & Verification',
-                            subtitle: 'All your documents are verified',
-                            onTap: () => context.push('/driver/documents'),
+                            title: 'Driver Verification',
+                            subtitle: isApproved
+                                ? 'Status: Verified'
+                                : (isPending
+                                    ? 'Status: Pending review'
+                                    : (isRejected
+                                        ? 'Status: Rejected • Tap to resubmit'
+                                        : 'Upload your driver documents')),
+                            trailing: isApproved
+                                ? const Icon(Icons.check_circle,
+                                    color: Color(0xFF16A34A), size: 22)
+                                : (isPending
+                                    ? const Icon(Icons.schedule_rounded,
+                                        color: Colors.orange, size: 20)
+                                    : (isRejected
+                                        ? const Icon(Icons.cancel_rounded,
+                                            color: Color(0xFFDC2626), size: 20)
+                                        : null)),
+                            onTap: () => context.push('/verify-documents'),
                             isDark: isDark,
                           ),
                           Divider(height: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)),
@@ -677,6 +736,7 @@ class DriverProfileScreen extends ConsumerWidget {
     required VoidCallback onTap,
     required bool isDark,
     bool isDestructive = false,
+    Widget? trailing,
   }) {
     return ListTile(
       onTap: onTap,
@@ -715,11 +775,12 @@ class DriverProfileScreen extends ConsumerWidget {
               : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B)),
         ),
       ),
-      trailing: Icon(
-        Icons.chevron_right_rounded,
-        size: 20,
-        color: isDestructive ? const Color(0xFFDC2626) : const Color(0xFF94A3B8),
-      ),
+      trailing: trailing ??
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 20,
+            color: isDestructive ? const Color(0xFFDC2626) : const Color(0xFF94A3B8),
+          ),
     );
   }
 

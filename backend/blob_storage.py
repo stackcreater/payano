@@ -58,17 +58,6 @@ _SAFE_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 
 # ─── Validation Helpers ───────────────────────────────────────────────────────
 
-def normalize_role(role: str) -> str:
-    """Normalize role to lowercase and allow only 'payani' or 'paagan'."""
-    normalized = (role or "").strip().lower()
-    if normalized not in ALLOWED_ROLES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid role. Must be 'payani' (Rider) or 'paagan' (Driver).",
-        )
-    return normalized
-
-
 def sanitize_segment(value: str, field_name: str) -> str:
     """Ensure path segments cannot perform directory traversal."""
     cleaned = (value or "").strip()
@@ -372,20 +361,25 @@ async def register_upload_documents(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     # Build Firestore metadata (never store raw files/base64, never mark 'verified' on upload)
-    doc_entry = {
-        "key": uploaded_docs[-1]["key"],
-        "contentType": uploaded_docs[-1]["content_type"],
-        "sizeBytes": uploaded_docs[-1]["size_bytes"],
-        "uploadedAt": uploaded_docs[-1]["uploaded_at"],
-    }
     firestore_payload: Dict[str, Any] = {
         "uid": safe_uid,
         "role": "driver" if norm_role == "paagan" else "rider",
         "verificationStatus": "pending",
-        "studentVerificationStatus": "submitted",
-        f"verificationFiles.{uploaded_docs[-1]['doc_type']}": doc_entry,
         "updatedAt": now_iso,
     }
+    if norm_role == "payani":
+        firestore_payload["studentVerificationStatus"] = "pending"
+
+    for idx, doc in enumerate(uploaded_docs):
+        field_doc_type = doc["doc_type"] if len(uploaded_docs) == 1 else f"{doc['doc_type']}_{idx + 1}"
+        firestore_payload[f"verificationFiles.{field_doc_type}"] = {
+            "key": doc["key"],
+            "filename": doc["filename"],
+            "contentType": doc["content_type"],
+            "sizeBytes": doc["size_bytes"],
+            "uploadedAt": doc["uploaded_at"],
+        }
+
     if upi_id and upi_id.strip():
         firestore_payload["upiId"] = upi_id.strip()
 

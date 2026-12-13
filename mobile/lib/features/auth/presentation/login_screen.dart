@@ -247,7 +247,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   child: TextField(
                     controller: _identifierController,
                     keyboardType: TextInputType.text,
+                    style: TextStyle(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white
+                          : const Color(0xFF0F172A),
+                      fontSize: 15,
+                    ),
                     decoration: InputDecoration(
+                      filled: Theme.of(context).brightness == Brightness.dark,
+                      fillColor: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF1E293B)
+                          : Colors.transparent,
                       hintText: _selectedRole == UserRole.driver
                           ? 'Username or Mobile Number'
                           : 'Username, Email, or Mobile',
@@ -274,7 +284,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   child: TextField(
                     controller: _passwordController,
                     obscureText: _obscurePassword,
+                    style: TextStyle(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white
+                          : const Color(0xFF0F172A),
+                      fontSize: 15,
+                    ),
                     decoration: InputDecoration(
+                      filled: Theme.of(context).brightness == Brightness.dark,
+                      fillColor: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF1E293B)
+                          : Colors.transparent,
                       hintText: 'Enter Password',
                       hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 15),
                       prefixIcon: const Icon(Icons.lock_outline, color: Color(0xFF2563EB), size: 20),

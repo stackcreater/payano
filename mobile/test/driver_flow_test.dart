@@ -20,7 +20,7 @@ void main() {
       expect(state.todayEarnings, 204.00);
       expect(state.todayRides, 6);
       expect(state.ridesHistory.length, 6);
-      expect(state.profile.name, 'Rakshak M P');
+      expect(state.profile.name, 'Payano Rider');
     });
 
     test('goOnline transitions to onlineSearching', () {

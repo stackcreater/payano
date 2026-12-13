@@ -1,10 +1,13 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../shared/models/uploaded_file.dart';
@@ -32,10 +35,13 @@ class _StudentVerificationScreenState
   // Verification animation state
   late AnimationController _glowController;
   late Animation<double> _glowAnimation;
-  int _verifyProgress = 0; // 0=none, 1=first done, 2=second done, 3=third (in progress), 4=all done
+  final int _verifyProgress = 0; // 0=none, 1=first done, 2=second done, 3=third (in progress), 4=all done
 
+  final VerificationUploadService _uploadService = VerificationUploadService();
   AppUploadedFile? _frontFile;
   AppUploadedFile? _backFile;
+  String? _frontStorageKey;
+  String? _backStorageKey;
   String _detectedStudentId = 'STU-2024-8842';
 
   @override
@@ -56,16 +62,32 @@ class _StudentVerificationScreenState
     super.dispose();
   }
 
-  void _finishVerification() {
+  Future<void> _finishVerification() async {
     final user = ref.read(authServiceProvider).currentUser;
     if (user != null) {
-      ref.read(authStateProvider.notifier).updateProfile(
-            user.copyWith(
-              studentVerificationStatus: 'verified',
-              studentIdStatus: DocStatus.uploaded,
-            ),
-          );
+      final col = user.role == UserRole.driver ? 'drivers' : 'users';
+      try {
+        await FirebaseFirestore.instance.collection(col).doc(user.uid).set({
+          'studentVerificationStatus': 'pending',
+          'studentIdStatus': 'uploaded',
+          'detectedStudentId': _detectedStudentId,
+          if (_frontStorageKey != null || _backStorageKey != null)
+            'verificationFiles': {
+              if (_frontStorageKey != null) 'studentIdFront': {'key': _frontStorageKey},
+              if (_backStorageKey != null) 'studentIdBack': {'key': _backStorageKey},
+            },
+          'verificationUpdatedAt': DateTime.now().toIso8601String(),
+        }, SetOptions(merge: true));
+      } catch (_) {}
+
+      final updated = user.copyWith(
+        studentVerificationStatus: 'pending',
+        studentIdStatus: DocStatus.uploaded,
+      );
+      ref.read(authServiceProvider).updateLocalUser(updated);
+      ref.read(authStateProvider.notifier).updateProfile(updated);
     }
+    if (!mounted) return;
     if (user != null && user.role == UserRole.driver) {
       if (user.verificationStatus != 'verified') {
         context.go('/driver/onboarding');
@@ -518,15 +540,40 @@ class _StudentVerificationScreenState
       final file = await AppUploadedFile.pickDocument();
 
       if (file != null) {
+        if (file.size > 5 * 1024 * 1024) {
+          throw Exception('File exceeds 5 MB limit.');
+        }
+        if (file.bytes == null) {
+          throw Exception('Could not read file bytes for Blob Storage upload.');
+        }
+
+        final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+        final uid = user?.uid ?? '';
+        if (uid.isEmpty) {
+          throw Exception('User not signed in.');
+        }
+
+        final res = await _uploadService.uploadDocument(
+          role: 'payani',
+          userId: uid,
+          docType: isFront ? 'studentIdFront' : 'studentIdBack',
+          file: XFile.fromData(file.bytes!, name: file.name),
+        );
+        final docs = res['documents'] as List?;
+        final uploadedKey =
+            (docs != null && docs.isNotEmpty) ? docs.first['key']?.toString() : null;
+
         final cleanBase = file.name.split('.').first.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
         setState(() {
           if (isFront) {
             _frontFile = file;
+            _frontStorageKey = uploadedKey;
             if (cleanBase.length >= 4) {
               _detectedStudentId = 'STU-${cleanBase.substring(0, cleanBase.length > 8 ? 8 : cleanBase.length)}';
             }
           } else {
             _backFile = file;
+            _backStorageKey = uploadedKey;
           }
           _currentStep = isFront ? 2 : 4;
         });
@@ -534,7 +581,7 @@ class _StudentVerificationScreenState
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('✓ ${file.name} uploaded successfully!'),
+              content: Text('✓ ${file.name} uploaded to Blob Storage!'),
               backgroundColor: const Color(0xFF10B981),
               duration: const Duration(seconds: 2),
             ),
@@ -545,7 +592,7 @@ class _StudentVerificationScreenState
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error picking document: $e'),
+            content: Text('Error uploading document: $e'),
             backgroundColor: AppColors.error,
           ),
         );

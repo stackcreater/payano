@@ -234,16 +234,11 @@ class LocationService {
         }
       }
 
-      // If online drivers found in Firestore, return real drivers
-      if (drivers.isNotEmpty) {
-        return drivers;
-      }
-
-      // Dynamic fallback based on live rider coordinates if no drivers registered yet
-      return getNearbyTwoWheelerDrivers(centerLat, centerLng);
+      // Return only real online drivers from Firestore (no mock drivers)
+      return drivers;
     }).handleError((err) {
-      debugPrint('[LocationService] Firestore driver stream error ($err). Using local fallback.');
-      return getNearbyTwoWheelerDrivers(centerLat, centerLng);
+      debugPrint('[LocationService] Firestore driver stream error ($err).');
+      return <DriverModel>[];
     });
   }
 

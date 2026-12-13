@@ -33,7 +33,7 @@ class DriverTrackingScreen extends ConsumerStatefulWidget {
     super.key,
     this.rideId = 'ride_101',
     this.driverId = 'drv_driver_01',
-    this.passengerName = 'Ananya Sharma',
+    this.passengerName = 'Passenger',
     this.passengerPhotoUrl,
     this.pickupAddress = 'MG Road Metro Station Exit B, Bengaluru',
     this.dropoffAddress = 'Koramangala 5th Block, Bengaluru',

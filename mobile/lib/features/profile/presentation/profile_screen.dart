@@ -8,8 +8,24 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
 
-class ProfileScreen extends ConsumerWidget {
+class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
+
+  @override
+  ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends ConsumerState<ProfileScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+      if (user != null && user.uid.isNotEmpty) {
+        ref.read(authServiceProvider).reloadUser(user.uid, preferredRole: user.role);
+      }
+    });
+  }
 
   void _showImageSourceModal(BuildContext context, WidgetRef ref) {
     showModalBottomSheet(
@@ -69,15 +85,24 @@ class ProfileScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final user = ref.watch(currentUserProvider) ??
         ref.watch(authServiceProvider).currentUser;
     final name = (user?.name.isNotEmpty == true) ? user!.name : 'Payano User';
     final sub = (user?.phone.isNotEmpty == true)
         ? user!.phone
         : (user?.email ?? '');
-    final isVerified = user?.studentVerificationStatus == 'verified' ||
-        user?.documentsSubmitted == true;
+    final isApproved = user?.isVerificationApproved == true;
+    final isPending = user?.isVerificationPending == true;
+    final isRejected = user?.isVerificationRejected == true;
+    final statusText = isApproved
+        ? 'Verified payani'
+        : (isPending
+            ? 'Verification Pending'
+            : (isRejected ? 'Verification Rejected' : 'Not Verified'));
+    final statusColor = isApproved
+        ? const Color(0xFF16A34A)
+        : (isRejected ? const Color(0xFFDC2626) : Colors.orange);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -162,23 +187,21 @@ class ProfileScreen extends ConsumerWidget {
                             Row(
                               children: [
                                 Icon(
-                                  Icons.verified_outlined,
+                                  isApproved
+                                      ? Icons.check_circle
+                                      : (isRejected
+                                          ? Icons.cancel_rounded
+                                          : Icons.verified_outlined),
                                   size: 14,
-                                  color: isVerified
-                                      ? const Color(0xFF2563EB)
-                                      : Colors.orange,
+                                  color: statusColor,
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  isVerified
-                                      ? 'Verified payani'
-                                      : 'Verification Pending',
+                                  statusText,
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: isVerified
-                                        ? const Color(0xFF2563EB)
-                                        : Colors.orange,
+                                    color: statusColor,
                                   ),
                                 ),
                               ],
@@ -197,9 +220,13 @@ class ProfileScreen extends ConsumerWidget {
                           const Color(0xFF2563EB)),
                       _statCol(
                           Icons.verified_user_outlined,
-                          isVerified ? 'Verified' : 'Pending',
+                          isApproved
+                              ? 'Verified'
+                              : (isPending
+                                  ? 'Pending'
+                                  : (isRejected ? 'Rejected' : 'Unverified')),
                           'Status',
-                          isVerified ? const Color(0xFF10B981) : Colors.orange),
+                          statusColor),
                       _statCol(
                           Icons.star_outline,
                           (user?.rating ?? 5.0).toStringAsFixed(1),
@@ -226,10 +253,24 @@ class ProfileScreen extends ConsumerWidget {
                   const Divider(height: 1, indent: 56),
                   _menuTile(
                     icon: Icons.verified_user_outlined,
-                    title: 'College Verification',
-                    subtitle: isVerified
-                        ? 'Your student verification is submitted'
-                        : 'Upload your student ID documents',
+                    title: 'Student Verification',
+                    subtitle: isApproved
+                        ? 'Status: Verified'
+                        : (isPending
+                            ? 'Status: Pending review'
+                            : (isRejected
+                                ? 'Status: Rejected • Tap to resubmit'
+                                : 'Upload your student ID documents')),
+                    trailing: isApproved
+                        ? const Icon(Icons.check_circle,
+                            color: Color(0xFF16A34A), size: 22)
+                        : (isPending
+                            ? const Icon(Icons.schedule_rounded,
+                                color: Colors.orange, size: 20)
+                            : (isRejected
+                                ? const Icon(Icons.cancel_rounded,
+                                    color: Color(0xFFDC2626), size: 20)
+                                : null)),
                     onTap: () => context.push('/verify-documents'),
                   ),
                 ],
@@ -247,13 +288,6 @@ class ProfileScreen extends ConsumerWidget {
                     title: 'Payment Methods',
                     subtitle: 'Manage your payment options',
                     onTap: () => context.push('/payment-method'),
-                  ),
-                  const Divider(height: 1, indent: 56),
-                  _menuTile(
-                    icon: Icons.wallet_outlined,
-                    title: 'Payano Wallet',
-                    subtitle: 'Check balance and transactions',
-                    onTap: () => context.push('/wallet'),
                   ),
                   const Divider(height: 1, indent: 56),
                   _menuTile(
@@ -337,6 +371,7 @@ class ProfileScreen extends ConsumerWidget {
     required VoidCallback onTap,
     Color iconColor = const Color(0xFF2563EB),
     Color titleColor = const Color(0xFF0F172A),
+    Widget? trailing,
   }) {
     return ListTile(
       onTap: onTap,
@@ -346,7 +381,7 @@ class ProfileScreen extends ConsumerWidget {
               fontSize: 14, fontWeight: FontWeight.w600, color: titleColor)),
       subtitle: Text(subtitle,
           style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
-      trailing:
+      trailing: trailing ??
           const Icon(Icons.chevron_right, size: 18, color: Color(0xFF94A3B8)),
     );
   }

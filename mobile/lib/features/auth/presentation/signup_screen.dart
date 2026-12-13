@@ -296,13 +296,22 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                       ),
                       child: TextField(
                         controller: _nameController,
-                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 15),
-                        decoration: const InputDecoration(
+                        style: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white
+                              : const Color(0xFF0F172A),
+                          fontSize: 15,
+                        ),
+                        decoration: InputDecoration(
+                          filled: Theme.of(context).brightness == Brightness.dark,
+                          fillColor: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF1E293B)
+                              : Colors.transparent,
                           hintText: 'Enter your full name',
-                          hintStyle: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                          prefixIcon: Icon(Icons.person_outline, color: Color(0xFF2563EB), size: 20),
+                          hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+                          prefixIcon: const Icon(Icons.person_outline, color: Color(0xFF2563EB), size: 20),
                           border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(vertical: 15, horizontal: 16),
+                          contentPadding: const EdgeInsets.symmetric(vertical: 15, horizontal: 16),
                         ),
                       ),
                     ),
@@ -336,13 +345,22 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                       child: TextField(
                         controller: _emailController,
                         keyboardType: TextInputType.emailAddress,
-                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 15),
-                        decoration: const InputDecoration(
+                        style: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white
+                              : const Color(0xFF0F172A),
+                          fontSize: 15,
+                        ),
+                        decoration: InputDecoration(
+                          filled: Theme.of(context).brightness == Brightness.dark,
+                          fillColor: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF1E293B)
+                              : Colors.transparent,
                           hintText: 'Enter your email address',
-                          hintStyle: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                          prefixIcon: Icon(Icons.email_outlined, color: Color(0xFF2563EB), size: 20),
+                          hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+                          prefixIcon: const Icon(Icons.email_outlined, color: Color(0xFF2563EB), size: 20),
                           border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(vertical: 15, horizontal: 16),
+                          contentPadding: const EdgeInsets.symmetric(vertical: 15, horizontal: 16),
                         ),
                       ),
                     ),
@@ -381,13 +399,22 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                       child: TextField(
                         controller: _phoneController,
                         keyboardType: TextInputType.phone,
-                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 15),
-                        decoration: const InputDecoration(
+                        style: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white
+                              : const Color(0xFF0F172A),
+                          fontSize: 15,
+                        ),
+                        decoration: InputDecoration(
+                          filled: Theme.of(context).brightness == Brightness.dark,
+                          fillColor: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF1E293B)
+                              : Colors.transparent,
                           hintText: 'Enter 10-digit mobile number',
-                          hintStyle: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                          prefixIcon: Icon(Icons.phone_outlined, color: Color(0xFF2563EB), size: 20),
+                          hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+                          prefixIcon: const Icon(Icons.phone_outlined, color: Color(0xFF2563EB), size: 20),
                           border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(vertical: 15, horizontal: 16),
+                          contentPadding: const EdgeInsets.symmetric(vertical: 15, horizontal: 16),
                         ),
                       ),
                     ),
@@ -421,8 +448,17 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                       child: TextField(
                         controller: _passwordController,
                         obscureText: _obscurePassword,
-                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 15),
+                        style: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white
+                              : const Color(0xFF0F172A),
+                          fontSize: 15,
+                        ),
                         decoration: InputDecoration(
+                          filled: Theme.of(context).brightness == Brightness.dark,
+                          fillColor: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF1E293B)
+                              : Colors.transparent,
                           hintText: 'Create a secure password',
                           hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
                           prefixIcon: const Icon(Icons.lock_outline, color: Color(0xFF2563EB), size: 20),

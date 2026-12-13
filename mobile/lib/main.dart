@@ -17,11 +17,14 @@ void main() async {
   }
 
   try {
-    // Initialize Firebase with timeout protection
+    // Initialize Firebase with generous timeout protection
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
-    ).timeout(const Duration(seconds: 4));
-    await PushNotificationService.init();
+    ).timeout(const Duration(seconds: 12));
+    // Run push notification setup without blocking first frame render
+    PushNotificationService.init().catchError(
+      (Object e) => debugPrint('PushNotificationService init error: $e'),
+    );
   } catch (e) {
     debugPrint('Firebase initialization error/timeout: $e');
   }

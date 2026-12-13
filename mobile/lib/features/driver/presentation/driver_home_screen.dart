@@ -6,9 +6,9 @@ import 'package:latlong2/latlong.dart';
 import '../../../core/widgets/payano_map_widget.dart';
 import '../../../core/widgets/payano_avatar.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../core/services/location_service.dart';
 import '../../../core/services/ride_service.dart';
-import '../../../shared/models/user_model.dart';
 import 'providers/driver_flow_provider.dart';
 
 enum _NavTab { home, rides, earnings, profile }
@@ -210,39 +210,77 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
             ),
           ),
 
-          // Documents Verified Status Banner
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: GestureDetector(
-              onTap: () => context.push('/driver/documents'),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF0FDF4),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFBBF7D0)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.verified, color: Color(0xFF16A34A), size: 18),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'Documents Verified • All requirements met',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF15803D),
-                        ),
-                      ),
+          // Driver Verification Status Banner
+          Builder(
+            builder: (context) {
+              final authUser = ref.watch(currentUserProvider) ??
+                  ref.read(authServiceProvider).currentUser;
+              final isApproved = authUser?.isVerificationApproved == true;
+              final isPending = authUser?.isVerificationPending == true;
+              final isRejected = authUser?.isVerificationRejected == true;
+              final bgColor = isApproved
+                  ? const Color(0xFFF0FDF4)
+                  : (isRejected
+                      ? const Color(0xFFFEF2F2)
+                      : const Color(0xFFFFFBEB));
+              final borderColor = isApproved
+                  ? const Color(0xFFBBF7D0)
+                  : (isRejected
+                      ? const Color(0xFFFECACA)
+                      : const Color(0xFFFDE68A));
+              final textColor = isApproved
+                  ? const Color(0xFF15803D)
+                  : (isRejected
+                      ? const Color(0xFFB91C1C)
+                      : const Color(0xFFB45309));
+              final label = isApproved
+                  ? 'Documents Verified • All requirements met'
+                  : (isPending
+                      ? 'Verification Pending • Under admin review'
+                      : (isRejected
+                          ? 'Verification Rejected • Tap to resubmit'
+                          : 'Documents Required • Tap to verify'));
+
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: GestureDetector(
+                  onTap: () => context.push('/verify-documents'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: bgColor,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: borderColor),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFF86EFAC)),
-                      ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          isApproved
+                              ? Icons.check_circle
+                              : (isRejected
+                                  ? Icons.cancel_rounded
+                                  : Icons.schedule_rounded),
+                          color: textColor,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: textColor,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: borderColor),
+                          ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -263,7 +301,9 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 ),
               ),
             ),
-          ),
+          );
+        },
+      ),
 
           // Main Hero Card (Screen 48: Offline / Screen 49: Online)
           Padding(

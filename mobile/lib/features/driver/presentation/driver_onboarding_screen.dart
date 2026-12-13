@@ -128,6 +128,9 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
         dlDocNumber: _dlNumController.text.trim(),
         rcDocNumber: _rcNumController.text.trim(),
         insuranceDocNumber: _insuranceNumController.text.trim(),
+        dlStorageKey: _dlStorageKey,
+        rcStorageKey: _rcStorageKey,
+        insuranceStorageKey: _insuranceStorageKey,
       );
 
       final uid = (ref.read(currentUserProvider) ?? authService.currentUser)?.uid;
@@ -1081,19 +1084,19 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
           ? 'driving_licence'
           : (docType == 'RC' ? 'registration_certificate' : 'insurance_certificate');
 
-      String? uploadedKey;
-      if (file.bytes != null) {
-        final res = await _uploadService.uploadDocument(
-          role: 'paakan',
-          userId: uid,
-          docType: blobDocType,
-          file: XFile.fromData(file.bytes!, name: file.name),
-        );
-        final docs = res['documents'] as List?;
-        if (docs != null && docs.isNotEmpty) {
-          uploadedKey = docs.first['key']?.toString();
-        }
+      if (file.bytes == null) {
+        throw Exception('Could not read file bytes for Blob Storage upload.');
       }
+
+      final res = await _uploadService.uploadDocument(
+        role: 'paakan',
+        userId: uid,
+        docType: blobDocType,
+        file: XFile.fromData(file.bytes!, name: file.name),
+      );
+      final docs = res['documents'] as List?;
+      final String? uploadedKey =
+          (docs != null && docs.isNotEmpty) ? docs.first['key']?.toString() : null;
 
       final cleanBase = file.name.split('.').first.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
 

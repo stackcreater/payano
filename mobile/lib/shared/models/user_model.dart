@@ -91,8 +91,10 @@ class UserModel {
   final DateTime createdAt;
 
   // Verification fields
-  final String verificationStatus;       // overall driver: pending/verified/rejected
+  final String verificationStatus;       // overall driver: not_submitted/pending/approved/rejected
   final String studentVerificationStatus; // rider/driver student ID step
+  final String rejectionReason;
+  final DateTime? verificationUpdatedAt;
 
   // Document upload statuses (each doc independently tracked)
   final DocStatus aadhaarStatus;
@@ -124,8 +126,10 @@ class UserModel {
     this.rating = 5.0,
     this.walletBalance = 0.0,
     this.savedLocations = const [],
-    this.verificationStatus = 'unverified',
-    this.studentVerificationStatus = 'unverified',
+    this.verificationStatus = 'not_submitted',
+    this.studentVerificationStatus = 'not_submitted',
+    this.rejectionReason = '',
+    this.verificationUpdatedAt,
     this.aadhaarStatus = DocStatus.notUploaded,
     this.licenseStatus = DocStatus.notUploaded,
     this.vehicleRcStatus = DocStatus.notUploaded,
@@ -140,8 +144,30 @@ class UserModel {
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
+  /// Authoritative normalized verification state:
+  /// `'not_submitted' | 'pending' | 'approved' | 'rejected'`
+  String get effectiveVerificationStatus {
+    final raw = (role == UserRole.driver
+            ? verificationStatus
+            : studentVerificationStatus)
+        .trim()
+        .toLowerCase();
+    if (raw == 'verified' || raw == 'approved') return 'approved';
+    if (raw == 'pending' || raw == 'submitted' || raw == 'pending_verification') {
+      return 'pending';
+    }
+    if (raw == 'rejected') return 'rejected';
+    return 'not_submitted';
+  }
+
+  bool get isVerificationApproved => effectiveVerificationStatus == 'approved';
+  bool get isVerificationPending => effectiveVerificationStatus == 'pending';
+  bool get isVerificationRejected => effectiveVerificationStatus == 'rejected';
+
   // ── Documents submitted = all required docs at least uploaded ────────────
   bool get documentsSubmitted {
+    if (isVerificationApproved || isVerificationPending) return true;
+    if (isVerificationRejected) return false;
     if (role == UserRole.driver) {
       return aadhaarStatus != DocStatus.notUploaded &&
           licenseStatus != DocStatus.notUploaded &&
@@ -150,15 +176,10 @@ class UserModel {
           upiId.isNotEmpty;
     }
     // Rider: at least student ID uploaded
-    return studentIdStatus != DocStatus.notUploaded ||
-        studentVerificationStatus == 'submitted' ||
-        studentVerificationStatus == 'verified';
+    return studentIdStatus != DocStatus.notUploaded;
   }
 
-  bool get documentsVerified {
-    if (role == UserRole.driver) return verificationStatus == 'verified';
-    return studentVerificationStatus == 'verified';
-  }
+  bool get documentsVerified => isVerificationApproved;
 
   // ── Serialise ─────────────────────────────────────────────────────────────
   Map<String, dynamic> toMap() => {
@@ -174,6 +195,8 @@ class UserModel {
         'savedLocations': savedLocations.map((x) => x.toMap()).toList(),
         'verificationStatus': verificationStatus,
         'studentVerificationStatus': studentVerificationStatus,
+        'rejectionReason': rejectionReason,
+        'verificationUpdatedAt': verificationUpdatedAt?.toIso8601String(),
         'aadhaarStatus': aadhaarStatus.name,
         'licenseStatus': licenseStatus.name,
         'vehicleRcStatus': vehicleRcStatus.name,
@@ -208,8 +231,12 @@ class UserModel {
               ?.map((x) => SavedLocation.fromMap(Map<String, dynamic>.from(x)))
               .toList() ??
           [],
-      verificationStatus: map['verificationStatus'] ?? 'unverified',
-      studentVerificationStatus: map['studentVerificationStatus'] ?? 'unverified',
+      verificationStatus: map['verificationStatus'] ?? 'not_submitted',
+      studentVerificationStatus: map['studentVerificationStatus'] ?? 'not_submitted',
+      rejectionReason: map['rejectionReason'] ?? '',
+      verificationUpdatedAt: map['verificationUpdatedAt'] != null
+          ? DateTime.tryParse(map['verificationUpdatedAt'].toString())
+          : null,
       aadhaarStatus: ds(map['aadhaarStatus']),
       licenseStatus: ds(map['licenseStatus']),
       vehicleRcStatus: ds(map['vehicleRcStatus']),
@@ -243,6 +270,8 @@ class UserModel {
     List<SavedLocation>? savedLocations,
     String? verificationStatus,
     String? studentVerificationStatus,
+    String? rejectionReason,
+    DateTime? verificationUpdatedAt,
     DocStatus? aadhaarStatus,
     DocStatus? licenseStatus,
     DocStatus? vehicleRcStatus,
@@ -269,6 +298,8 @@ class UserModel {
       savedLocations: savedLocations ?? this.savedLocations,
       verificationStatus: verificationStatus ?? this.verificationStatus,
       studentVerificationStatus: studentVerificationStatus ?? this.studentVerificationStatus,
+      rejectionReason: rejectionReason ?? this.rejectionReason,
+      verificationUpdatedAt: verificationUpdatedAt ?? this.verificationUpdatedAt,
       aadhaarStatus: aadhaarStatus ?? this.aadhaarStatus,
       licenseStatus: licenseStatus ?? this.licenseStatus,
       vehicleRcStatus: vehicleRcStatus ?? this.vehicleRcStatus,
