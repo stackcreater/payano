@@ -92,7 +92,7 @@ def test_captain_registration_invalid_upi():
 
 def test_ride_complete_and_confirm_payment_flow():
     ride_id = "test_ride_upi_99"
-    _MEM_DB["rides"][ride_id] = {
+    _MEM_DB.setdefault("rides", {})[ride_id] = {
         "id": ride_id,
         "passengerId": "user_100",
         "passengerName": "Student Passenger",
@@ -102,7 +102,7 @@ def test_ride_complete_and_confirm_payment_flow():
         "estimatedFare": 55.0,
         "status": "TRIP_STARTED"
     }
-    _MEM_DB["drivers"]["captain_200"] = {
+    _MEM_DB.setdefault("drivers", {})["captain_200"] = {
         "id": "captain_200",
         "name": "Captain Vikram",
         "upi_id": "vikram@axl",

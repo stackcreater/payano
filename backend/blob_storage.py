@@ -410,6 +410,56 @@ async def register_upload_documents(
     }
 
 
+@blob_router.post("/profile-image")
+async def upload_profile_image(
+    role: str = Form(..., description="'payani' (Rider) or 'paakan' (Driver)"),
+    user_id: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """Upload a user's profile image to Upstash Blob and save only its key/details in Firestore."""
+    meta = await blob_service.upload_document(role, user_id, "profile_photo", file)
+    norm_role = meta["role"]
+    safe_uid = meta["user_id"]
+    primary_col = firestore_collection_for_role(norm_role)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    signed_url = await blob_service.get_signed_view_url(meta["key"], expires_in_seconds=3600)
+
+    try:
+        from main import db_set
+        ok_primary = await db_set(
+            primary_col,
+            safe_uid,
+            {
+                "profileImageKey": meta["key"],
+                "profileImageUpdatedAt": now_iso,
+                "updatedAt": now_iso,
+            },
+            merge=True,
+        )
+        if not ok_primary:
+            raise RuntimeError(f"Firestore write returned False for {primary_col}/{safe_uid}")
+    except Exception as e:
+        try:
+            await blob_service.delete_document(meta["key"])
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to save profile image metadata to Firestore (blob rolled back): {e}",
+        )
+
+    return {
+        "status": "success",
+        "collection": primary_col,
+        "role": norm_role,
+        "user_id": safe_uid,
+        "key": meta["key"],
+        "signed_url": signed_url,
+        "document": meta,
+    }
+
+
 @blob_router.get("/signed-url")
 async def get_document_signed_url(
     key: str = Query(..., description="Stored object key, e.g. payani/usr_1/student_id_123.pdf"),

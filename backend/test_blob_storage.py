@@ -136,3 +136,22 @@ def test_signed_url_list_replace_and_delete():
             params={"key": "payani/usr_1/student_id_123.pdf"},
         )
         assert rdel.status_code == 200
+
+
+def test_upload_profile_image_to_blob_storage():
+    bucket = _mock_bucket()
+    bucket.list = AsyncMock(
+        side_effect=lambda prefix="", limit=5: SimpleNamespace(
+            blobs=[SimpleNamespace(path=prefix, size=512, uploaded_at="2026-12-14T00:00:00Z")]
+        )
+    )
+    with patch("blob_storage.AsyncBucket.from_env", return_value=bucket):
+        resp = client.post(
+            "/verifications/profile-image",
+            data={"role": "payani", "user_id": "usr_1"},
+            files={"file": ("avatar.png", io.BytesIO(b"\x89PNG\r\n\x1a\n"), "image/png")},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["key"].startswith("payani/usr_1/profile_photo_")
+        assert body["signed_url"].startswith("https://")

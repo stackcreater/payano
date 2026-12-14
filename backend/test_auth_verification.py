@@ -9,6 +9,12 @@ import main as backend_main  # noqa: E402
 
 backend_main.db = None
 backend_main._MEM_DB.clear()
+backend_main._MEM_DB.update({
+    "users": {},
+    "drivers": {},
+    "rides": {},
+    "driver_registrations": {},
+})
 
 
 async def _noop(*args, **kwargs):

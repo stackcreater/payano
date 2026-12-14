@@ -62,6 +62,35 @@ class VerificationUploadService {
     }
   }
 
+  /// Upload a profile image to FastAPI -> Upstash Blob -> Firestore metadata.
+  Future<Map<String, dynamic>> uploadProfileImage({
+    required String role, // 'payani' or 'paakan'
+    required String userId,
+    required Uint8List bytes,
+    required String filename,
+  }) async {
+    final safeName = filename.isNotEmpty ? filename : 'profile_photo.jpg';
+    final formData = FormData.fromMap({
+      'role': role,
+      'user_id': userId,
+      'file': MultipartFile.fromBytes(bytes, filename: safeName),
+    });
+
+    try {
+      final response = await _dio.post(
+        '${AppConfig.apiBaseUrl}/verifications/profile-image',
+        data: formData,
+        options: Options(contentType: 'multipart/form-data'),
+      );
+      if (response.statusCode == 200 && response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      throw Exception('Unexpected server response (${response.statusCode})');
+    } on DioException catch (e) {
+      throw Exception(_parseDioError(e));
+    }
+  }
+
   String _parseDioError(DioException e) {
     final status = e.response?.statusCode;
     final data = e.response?.data;

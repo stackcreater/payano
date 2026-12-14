@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
+import '../../../shared/models/user_model.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -76,12 +78,35 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   Future<void> _pickAndUpdateImage(WidgetRef ref) async {
     try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.image);
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        withData: true,
+      );
       if (result != null && result.files.isNotEmpty) {
-        final path = result.files.first.path ?? result.files.first.name;
-        await ref.read(authServiceProvider).updateProfileImage(path);
+        final picked = result.files.first;
+        final bytes = picked.bytes;
+        final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+        if (bytes != null && user != null && user.uid.isNotEmpty) {
+          final roleStr = user.role == UserRole.driver ? 'paakan' : 'payani';
+          final res = await VerificationUploadService().uploadProfileImage(
+            role: roleStr,
+            userId: user.uid,
+            bytes: bytes,
+            filename: picked.name,
+          );
+          final imageUrl = res['signed_url']?.toString() ?? res['key']?.toString() ?? '';
+          if (imageUrl.isNotEmpty) {
+            await ref.read(authServiceProvider).updateProfileImage(imageUrl);
+          }
+        }
       }
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Profile image upload failed: $e')),
+        );
+      }
+    }
   }
 
   @override

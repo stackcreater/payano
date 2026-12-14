@@ -6,7 +6,9 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
+import '../../../shared/models/user_model.dart';
 
 // Step 0: Profile form (Step 1 of 2)
 // Step 1: All set! (Step 2 of 2)
@@ -66,28 +68,40 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
 
   final List<String> _genders = ['Male', 'Female', 'Non-binary', 'Prefer not to say'];
 
-  void _pickImage({required bool useCamera}) async {
+  Future<void> _pickImage({required bool useCamera}) async {
     try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.image);
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        withData: true,
+      );
       if (result != null && result.files.isNotEmpty) {
-        final path = result.files.first.path ?? result.files.first.name;
-        setState(() {
-          _selectedImage = path;
-        });
-        ref.read(authServiceProvider).updateProfileImage(path);
-      } else {
-        const sampleUrl = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400';
-        setState(() {
-          _selectedImage = sampleUrl;
-        });
-        ref.read(authServiceProvider).updateProfileImage(sampleUrl);
+        final picked = result.files.first;
+        final bytes = picked.bytes;
+        final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+        if (bytes != null && user != null && user.uid.isNotEmpty) {
+          final roleStr = user.role == UserRole.driver ? 'paakan' : 'payani';
+          final res = await VerificationUploadService().uploadProfileImage(
+            role: roleStr,
+            userId: user.uid,
+            bytes: bytes,
+            filename: picked.name,
+          );
+          final imageUrl = res['signed_url']?.toString() ?? res['key']?.toString() ?? '';
+          if (imageUrl.isNotEmpty) {
+            if (!mounted) return;
+            setState(() {
+              _selectedImage = imageUrl;
+            });
+            await ref.read(authServiceProvider).updateProfileImage(imageUrl);
+          }
+        }
       }
-    } catch (_) {
-      const sampleUrl = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400';
-      setState(() {
-        _selectedImage = sampleUrl;
-      });
-      ref.read(authServiceProvider).updateProfileImage(sampleUrl);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Profile image upload failed: $e')),
+        );
+      }
     }
   }
 

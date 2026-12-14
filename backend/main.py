@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import re
 import urllib.parse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field, field_validator, validator
+from pydantic import BaseModel, Field, field_validator
 import jwt
 from dotenv import load_dotenv
 import urllib.request
@@ -279,7 +279,8 @@ class CaptainRegisterRequest(BaseModel):
     ownership: Optional[str] = 'I own this vehicle'
     documents: Optional[dict] = None
 
-    @validator('upi_id', pre=True, always=True)
+    @field_validator('upi_id', mode='before')
+    @classmethod
     def check_upi_id(cls, v: Any) -> str:
         if not v or not isinstance(v, str):
             raise ValueError("UPI ID is required.")
