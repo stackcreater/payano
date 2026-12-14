@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -65,19 +64,12 @@ class _StudentVerificationScreenState
   Future<void> _finishVerification() async {
     final user = ref.read(authServiceProvider).currentUser;
     if (user != null) {
-      final col = user.role == UserRole.driver ? 'drivers' : 'users';
       try {
-        await FirebaseFirestore.instance.collection(col).doc(user.uid).set({
-          'studentVerificationStatus': 'pending',
-          'studentIdStatus': 'uploaded',
-          'detectedStudentId': _detectedStudentId,
-          if (_frontStorageKey != null || _backStorageKey != null)
-            'verificationFiles': {
-              if (_frontStorageKey != null) 'studentIdFront': {'key': _frontStorageKey},
-              if (_backStorageKey != null) 'studentIdBack': {'key': _backStorageKey},
-            },
-          'verificationUpdatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
+        if (user.role == UserRole.driver) {
+          await _uploadService.submitDriverDocuments();
+        } else {
+          await _uploadService.submitPassengerDocuments();
+        }
       } catch (_) {}
 
       final updated = user.copyWith(
@@ -553,15 +545,12 @@ class _StudentVerificationScreenState
           throw Exception('User not signed in.');
         }
 
-        final res = await _uploadService.uploadDocument(
-          role: 'payani',
-          userId: uid,
-          docType: isFront ? 'studentIdFront' : 'studentIdBack',
+        final res = await _uploadService.uploadPassengerDocument(
+          documentType: isFront ? 'id_front' : 'id_back',
           file: XFile.fromData(file.bytes!, name: file.name),
         );
-        final docs = res['documents'] as List?;
-        final uploadedKey =
-            (docs != null && docs.isNotEmpty) ? docs.first['key']?.toString() : null;
+        final docMeta = res['document'] as Map?;
+        final uploadedKey = docMeta?['key']?.toString();
 
         final cleanBase = file.name.split('.').first.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
         setState(() {

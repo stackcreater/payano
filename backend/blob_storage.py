@@ -9,15 +9,84 @@ Folder structure (private bucket, user-scoped):
 import os
 import re
 import time
+import uuid
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel
 from upstash_blob import AsyncBucket  # type: ignore
 
 # ─── Constants & Validation Rules ─────────────────────────────────────────────
 
-ALLOWED_ROLES = {"payani", "paagan", "paakan", "rider", "driver"}
+ALLOWED_ROLES = {"payani", "paagan", "paakan", "rider", "driver", "passengers", "drivers"}
+ALLOWED_PASSENGER_DOC_TYPES = {"id_front", "id_back"}
+ALLOWED_DRIVER_DOC_TYPES = {"photo", "aadhaar", "license", "vehicle_rc", "insurance"}
+_bearer_scheme = HTTPBearer(auto_error=False)
+_RATE_LIMIT_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
+
+
+def _rate_limit_check(key: str, max_calls: int = 30, window_seconds: int = 60) -> None:
+    """Simple sliding-window rate limiter per authenticated user and action."""
+    now = time.monotonic()
+    bucket = _RATE_LIMIT_BUCKETS[key]
+    while bucket and (now - bucket[0]) > window_seconds:
+        bucket.popleft()
+    if len(bucket) >= max_calls:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please wait a moment and try again.",
+        )
+    bucket.append(now)
+
+
+async def verify_authenticated_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+) -> Dict[str, Any]:
+    """Verify Payano JWT or Firebase ID token and derive uid/role strictly from the token."""
+    if not credentials or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token missing.",
+        )
+    token = credentials.credentials.strip()
+
+    # 1. Try Payano FastAPI JWT
+    try:
+        from main import decode_token
+        payload = decode_token(token)
+        uid = str(payload.get("uid") or payload.get("sub") or "").strip()
+        if uid:
+            return {
+                "uid": uid,
+                "role": str(payload.get("role") or "rider").lower(),
+                "email": payload.get("email", ""),
+            }
+    except HTTPException:
+        pass
+    except Exception:
+        pass
+
+    # 2. Try Firebase ID Token via Firebase Admin SDK
+    try:
+        from firebase_admin import auth as fb_auth  # type: ignore
+        decoded = fb_auth.verify_id_token(token)
+        uid = str(decoded.get("uid") or decoded.get("user_id") or "").strip()
+        if uid:
+            return {
+                "uid": uid,
+                "role": str(decoded.get("role") or "rider").lower(),
+                "email": decoded.get("email", ""),
+            }
+    except Exception:
+        pass
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired authentication token.",
+    )
 
 
 def normalize_role(role: str) -> str:
@@ -125,6 +194,15 @@ def build_object_key(role: str, user_id: str, doc_type: str, ext: str) -> str:
     return f"{role}/{user_id}/{doc_type}_{ts}.{ext}"
 
 
+def build_organized_object_key(folder_prefix: str, user_id: str, doc_type: str, ext: str) -> tuple[str, str]:
+    """Build logical path: {passengers|drivers}/{userId}/documents/{docType}/{uniqueFileName}."""
+    unique_id = uuid.uuid4().hex[:12]
+    ts = int(time.time() * 1000)
+    unique_filename = f"{doc_type}_{ts}_{unique_id}.{ext}"
+    object_key = f"{folder_prefix}/{user_id}/documents/{doc_type}/{unique_filename}"
+    return object_key, unique_filename
+
+
 # ─── Upstash Blob Async Service ───────────────────────────────────────────────
 
 class UpstashBlobService:
@@ -146,6 +224,58 @@ class UpstashBlobService:
         if not url:
             raise RuntimeError("Empty signed URL returned by Upstash Blob.")
         return url
+
+    async def upload_document_at_key(
+        self,
+        object_key: str,
+        filename: str,
+        upload: UploadFile,
+    ) -> Dict[str, Any]:
+        """Upload validated file bytes to Upstash Blob at a pre-validated organized key."""
+        self._ensure_token_configured()
+        content, content_type, ext = await validate_and_read_upload(upload)
+        try:
+            async with AsyncBucket.from_env() as bucket:
+                put_res = await bucket.put(
+                    object_key,
+                    content,
+                    content_type=content_type,
+                )
+            return {
+                "key": object_key,
+                "filename": filename,
+                "original_filename": upload.filename or filename,
+                "content_type": content_type,
+                "size_bytes": len(content),
+                "etag": getattr(put_res, "etag", None),
+                "uploaded_at": datetime.now(timezone.utc).isoformat(),
+                "ext": ext,
+            }
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to upload document to Upstash Blob: {e}",
+            )
+
+    async def verify_blob_exists(self, key: str) -> bool:
+        """Confirm that a document blob actually exists in Upstash Blob Storage."""
+        self._ensure_token_configured()
+        safe_key = validate_object_key(key)
+        try:
+            async with AsyncBucket.from_env() as bucket:
+                page = await bucket.list(prefix=safe_key, limit=5)
+                blobs = getattr(page, "blobs", []) or []
+                return any(
+                    (getattr(b, "path", None) or getattr(b, "pathname", None)) == safe_key
+                    for b in blobs
+                )
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Could not verify Upstash Blob storage: {e}",
+            )
 
     async def upload_document(
         self,
@@ -559,4 +689,377 @@ async def delete_all_user_documents(role: str, user_id: str):
         "role": normalize_role(role),
         "user_id": user_id,
         "deleted_count": deleted_count,
+    }
+
+
+# ─── Authenticated Passenger & Driver Document APIs ───────────────────────────
+
+passenger_doc_router = APIRouter(prefix="/api/passenger/documents", tags=["Passenger Documents"])
+driver_doc_router = APIRouter(prefix="/api/driver/documents", tags=["Driver Documents"])
+documents_router = APIRouter(prefix="/api/documents", tags=["Secure Document Access"])
+
+
+class DriverSubmitRequest(BaseModel):
+    upiId: Optional[str] = None
+    vehicleType: Optional[str] = None
+    makeModel: Optional[str] = None
+    registrationNumber: Optional[str] = None
+    color: Optional[str] = None
+
+
+def _normalize_doc_type(raw_type: str, allowed: set[str], label: str) -> str:
+    cleaned = sanitize_segment(raw_type, "document_type").lower()
+    aliases = {
+        "studentidfront": "id_front",
+        "student_id_front": "id_front",
+        "studentidback": "id_back",
+        "student_id_back": "id_back",
+        "vehiclerc": "vehicle_rc",
+        "registration_certificate": "vehicle_rc",
+        "driving_licence": "license",
+        "driving_license": "license",
+        "insurance_certificate": "insurance",
+    }
+    mapped = aliases.get(cleaned, cleaned)
+    if mapped not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {label} document_type '{raw_type}'. Allowed: {sorted(allowed)}.",
+        )
+    return mapped
+
+
+def _normalize_status_label(raw: Optional[str]) -> str:
+    val = (raw or "").strip().lower()
+    if val in ("verified", "approved"):
+        return "APPROVED"
+    if val in ("pending", "submitted", "pending_verification"):
+        return "PENDING"
+    if val == "rejected":
+        return "REJECTED"
+    return "NOT_SUBMITTED"
+
+
+async def _handle_authenticated_upload(
+    auth_user: Dict[str, Any],
+    folder_prefix: str,
+    collection: str,
+    doc_type: str,
+    file: UploadFile,
+) -> Dict[str, Any]:
+    uid = sanitize_segment(auth_user["uid"], "user_id")
+    _rate_limit_check(f"upload:{uid}", max_calls=30, window_seconds=60)
+
+    # Validate & read upload first so extension matches actual MIME type
+    content, content_type, ext = await validate_and_read_upload(file)
+    object_key, unique_filename = build_organized_object_key(folder_prefix, uid, doc_type, ext)
+
+    blob_service._ensure_token_configured()
+    try:
+        async with AsyncBucket.from_env() as bucket:
+            await bucket.put(object_key, content, content_type=content_type)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to upload document to Upstash Blob: {e}",
+        )
+
+    doc_id = f"doc_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc_metadata = {
+        "documentId": doc_id,
+        "userId": uid,
+        "documentType": doc_type,
+        "storageProvider": "upstash_blob",
+        "blobUrl": object_key,
+        "key": object_key,
+        "fileName": unique_filename,
+        "mimeType": content_type,
+        "fileSize": len(content),
+        "uploadStatus": "UPLOADED",
+        "verificationStatus": "PENDING",
+        "uploadedAt": now_iso,
+        "submittedAt": None,
+    }
+
+    try:
+        from main import db_get, db_set
+        existing = await db_get(collection, uid) or {}
+        existing_files = dict(existing.get("verificationFiles") or {})
+        existing_files[doc_type] = doc_metadata
+        ok = await db_set(
+            collection,
+            uid,
+            {
+                "uid": uid,
+                "verificationFiles": existing_files,
+                "updatedAt": now_iso,
+            },
+            merge=True,
+        )
+        if not ok:
+            raise RuntimeError(f"Firestore write failed for {collection}/{uid}")
+    except Exception as e:
+        try:
+            await blob_service.delete_document(object_key)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to save document metadata to Firestore: {e}",
+        )
+
+    return {
+        "status": "success",
+        "documentId": doc_id,
+        "document": doc_metadata,
+    }
+
+
+@passenger_doc_router.post("/upload")
+async def upload_passenger_document(
+    document_type: str = Form(..., description="id_front or id_back"),
+    file: UploadFile = File(...),
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    doc_type = _normalize_doc_type(document_type, ALLOWED_PASSENGER_DOC_TYPES, "passenger")
+    return await _handle_authenticated_upload(auth_user, "passengers", "users", doc_type, file)
+
+
+@passenger_doc_router.post("/submit")
+async def submit_passenger_documents(
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    uid = sanitize_segment(auth_user["uid"], "user_id")
+    _rate_limit_check(f"submit:{uid}", max_calls=10, window_seconds=60)
+
+    from main import db_get, db_set
+    user_doc = await db_get("users", uid) or {}
+    current_status = _normalize_status_label(user_doc.get("studentVerificationStatus"))
+    if current_status in ("PENDING", "APPROVED") and user_doc.get("submittedAt"):
+        return {
+            "status": "success",
+            "alreadySubmitted": True,
+            "verificationStatus": current_status,
+            "submittedAt": user_doc.get("submittedAt"),
+            "message": "Documents already submitted.",
+        }
+
+    files_map = user_doc.get("verificationFiles") or {}
+    for req_doc in ("id_front", "id_back"):
+        entry = files_map.get(req_doc)
+        if not isinstance(entry, dict) or not entry.get("key"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Missing required document '{req_doc}'. Please upload both front and back IDs.",
+            )
+        if entry.get("userId") and entry.get("userId") != uid:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Document ownership mismatch.",
+            )
+        exists = await blob_service.verify_blob_exists(entry["key"])
+        if not exists:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Document '{req_doc}' could not be confirmed in Upstash Blob Storage. Please re-upload.",
+            )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated_files = dict(files_map)
+    for req_doc in ("id_front", "id_back"):
+        entry = dict(updated_files[req_doc])
+        entry["submittedAt"] = now_iso
+        updated_files[req_doc] = entry
+
+    update_payload: Dict[str, Any] = {
+        "uid": uid,
+        "studentVerificationStatus": "pending",
+        "verificationStatus": "pending",
+        "studentIdStatus": "uploaded",
+        "rejectionReason": "",
+        "submittedAt": now_iso,
+        "verificationUpdatedAt": now_iso,
+        "updatedAt": now_iso,
+        "verificationFiles": updated_files,
+    }
+    await db_set("users", uid, update_payload, merge=True)
+
+    return {
+        "status": "success",
+        "alreadySubmitted": False,
+        "verificationStatus": "PENDING",
+        "submittedAt": now_iso,
+        "message": "Passenger documents submitted for verification.",
+    }
+
+
+@passenger_doc_router.get("/status")
+async def get_passenger_documents_status(
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    uid = sanitize_segment(auth_user["uid"], "user_id")
+    from main import db_get
+    doc = await db_get("users", uid) or {}
+    files = doc.get("verificationFiles") or {}
+    return {
+        "status": "success",
+        "userId": uid,
+        "verificationStatus": _normalize_status_label(doc.get("studentVerificationStatus") or doc.get("verificationStatus")),
+        "rawStatus": doc.get("studentVerificationStatus") or doc.get("verificationStatus") or "not_submitted",
+        "rejectionReason": doc.get("rejectionReason", ""),
+        "submittedAt": doc.get("submittedAt"),
+        "documents": files,
+    }
+
+
+@passenger_doc_router.get("")
+async def get_passenger_documents(
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    uid = sanitize_segment(auth_user["uid"], "user_id")
+    from main import db_get
+    doc = await db_get("users", uid) or {}
+    return {
+        "status": "success",
+        "userId": uid,
+        "documents": doc.get("verificationFiles") or {},
+    }
+
+
+@driver_doc_router.post("/upload")
+async def upload_driver_document(
+    document_type: str = Form(..., description="photo, aadhaar, license, vehicle_rc, or insurance"),
+    file: UploadFile = File(...),
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    doc_type = _normalize_doc_type(document_type, ALLOWED_DRIVER_DOC_TYPES, "driver")
+    return await _handle_authenticated_upload(auth_user, "drivers", "drivers", doc_type, file)
+
+
+@driver_doc_router.post("/submit")
+async def submit_driver_documents(
+    req: Optional[DriverSubmitRequest] = None,
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    uid = sanitize_segment(auth_user["uid"], "user_id")
+    _rate_limit_check(f"submit:{uid}", max_calls=10, window_seconds=60)
+
+    from main import db_get, db_set
+    driver_doc = await db_get("drivers", uid) or {}
+    current_status = _normalize_status_label(driver_doc.get("verificationStatus"))
+    if current_status in ("PENDING", "APPROVED") and driver_doc.get("submittedAt"):
+        return {
+            "status": "success",
+            "alreadySubmitted": True,
+            "verificationStatus": current_status,
+            "submittedAt": driver_doc.get("submittedAt"),
+            "message": "Driver documents already submitted.",
+        }
+
+    files_map = driver_doc.get("verificationFiles") or {}
+    required = ("photo", "aadhaar", "license", "vehicle_rc")
+    for req_doc in required:
+        entry = files_map.get(req_doc)
+        if not isinstance(entry, dict) or not entry.get("key"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Missing required driver document '{req_doc}'.",
+            )
+        exists = await blob_service.verify_blob_exists(entry["key"])
+        if not exists:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Driver document '{req_doc}' could not be confirmed in Upstash Blob Storage.",
+            )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    update_payload: Dict[str, Any] = {
+        "uid": uid,
+        "verificationStatus": "pending",
+        "aadhaarStatus": "uploaded",
+        "licenseStatus": "uploaded",
+        "vehicleRcStatus": "uploaded",
+        "photoStatus": "uploaded",
+        "rejectionReason": "",
+        "submittedAt": now_iso,
+        "verificationUpdatedAt": now_iso,
+        "updatedAt": now_iso,
+    }
+    if req and req.upiId and req.upiId.strip():
+        update_payload["upiId"] = req.upiId.strip()
+        update_payload["upi_id"] = req.upiId.strip()
+    await db_set("drivers", uid, update_payload, merge=True)
+
+    return {
+        "status": "success",
+        "alreadySubmitted": False,
+        "verificationStatus": "PENDING",
+        "submittedAt": now_iso,
+        "message": "Driver documents submitted for verification.",
+    }
+
+
+@driver_doc_router.get("/status")
+async def get_driver_documents_status(
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    uid = sanitize_segment(auth_user["uid"], "user_id")
+    from main import db_get
+    doc = await db_get("drivers", uid) or {}
+    return {
+        "status": "success",
+        "userId": uid,
+        "verificationStatus": _normalize_status_label(doc.get("verificationStatus")),
+        "rawStatus": doc.get("verificationStatus") or "not_submitted",
+        "rejectionReason": doc.get("rejectionReason", ""),
+        "submittedAt": doc.get("submittedAt"),
+        "upiId": doc.get("upiId", ""),
+        "documents": doc.get("verificationFiles") or {},
+    }
+
+
+@driver_doc_router.get("")
+async def get_driver_documents(
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    uid = sanitize_segment(auth_user["uid"], "user_id")
+    from main import db_get
+    doc = await db_get("drivers", uid) or {}
+    return {
+        "status": "success",
+        "userId": uid,
+        "documents": doc.get("verificationFiles") or {},
+    }
+
+
+@documents_router.get("/signed-url")
+async def get_secure_signed_url(
+    key: str = Query(...),
+    expires_in: int = Query(900, ge=60, le=3600),
+    auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
+):
+    """Backend-mediated signed URL access restricted to document owner or admin."""
+    safe_key = validate_object_key(key)
+    uid = auth_user["uid"]
+    is_admin = auth_user.get("role") == "admin"
+    allowed_prefixes = (
+        f"passengers/{uid}/",
+        f"drivers/{uid}/",
+        f"payani/{uid}/",
+        f"paagan/{uid}/",
+    )
+    if not is_admin and not safe_key.startswith(allowed_prefixes):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to access this document.",
+        )
+    signed_url = await blob_service.get_signed_view_url(safe_key, expires_in_seconds=expires_in)
+    return {
+        "status": "success",
+        "key": safe_key,
+        "signed_url": signed_url,
+        "expires_in": expires_in,
     }

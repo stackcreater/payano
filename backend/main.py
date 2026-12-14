@@ -127,8 +127,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from blob_storage import blob_router
+from blob_storage import (
+    blob_router,
+    passenger_doc_router,
+    driver_doc_router,
+    documents_router,
+)
 app.include_router(blob_router)
+app.include_router(passenger_doc_router)
+app.include_router(driver_doc_router)
+app.include_router(documents_router)
 
 security = HTTPBearer(auto_error=False)
 

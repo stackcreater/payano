@@ -1,5 +1,4 @@
-import 'dart:io';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -7,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../core/config/app_config.dart';
 import '../../../shared/models/user_model.dart';
 import '../../../core/services/auth_service.dart';
@@ -36,8 +36,16 @@ class _DocumentVerificationScreenState
   bool _showDriverReview = false;
   String? _error;
 
-  // Picked XFile per doc type (works across Android, iOS, and Web)
+  // Picked XFile & bytes per doc type (for preview + retry)
   final Map<String, XFile> _pickedFiles = {};
+  final Map<String, Uint8List> _pickedBytes = {};
+  // Confirmed Upstash Blob metadata per doc type (source of truth from FastAPI)
+  final Map<String, Map<String, dynamic>> _confirmedDocs = {};
+  // Real upload progress (0.0..1.0) & per-doc error/loading state
+  final Map<String, double> _uploadProgress = {};
+  final Set<String> _uploadingKeys = {};
+  final Map<String, String> _failedKeys = {};
+  bool _isRestoring = true;
   final VerificationUploadService _uploadService = VerificationUploadService();
 
   static const _blue = Color(0xFF1565C0);
@@ -50,10 +58,71 @@ class _DocumentVerificationScreenState
     Dio(BaseOptions(connectTimeout: const Duration(seconds: 10)))
         .get(AppConfig.apiBaseUrl)
         .catchError((_) => Response(requestOptions: RequestOptions()));
-    // Refresh authoritative verification status from Firestore
-    final uid = _user?.uid;
-    if (uid != null && uid.isNotEmpty) {
-      ref.read(authServiceProvider).reloadUser(uid, preferredRole: _user?.role);
+    _restoreDocumentStatus();
+  }
+
+  Future<void> _restoreDocumentStatus() async {
+    final user = _user;
+    if (user == null || user.uid.isEmpty) {
+      if (mounted) setState(() => _isRestoring = false);
+      return;
+    }
+    try {
+      final res = _isDriver
+          ? await _uploadService.getDriverDocumentsStatus()
+          : await _uploadService.getPassengerDocumentsStatus();
+      final docs = res['documents'];
+      if (docs is Map && mounted) {
+        setState(() {
+          docs.forEach((k, v) {
+            if (v is Map) {
+              final mapVal = Map<String, dynamic>.from(v);
+              if ((mapVal['uploadStatus']?.toString().toUpperCase() == 'UPLOADED' ||
+                      mapVal['key'] != null) &&
+                  mapVal['key']?.toString().isNotEmpty == true) {
+                final uiKey = _backendKeyToUiKey(k.toString());
+                _confirmedDocs[uiKey] = mapVal;
+                _uploadProgress[uiKey] = 1.0;
+              }
+            }
+          });
+          final upi = res['upiId']?.toString();
+          if (upi != null && upi.isNotEmpty && _upiCtrl.text.isEmpty) {
+            _upiCtrl.text = upi;
+          }
+          _isRestoring = false;
+        });
+      } else if (mounted) {
+        setState(() => _isRestoring = false);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _isRestoring = false);
+    }
+  }
+
+  String _backendKeyToUiKey(String backendKey) {
+    switch (backendKey) {
+      case 'id_front':
+        return 'studentIdFront';
+      case 'id_back':
+        return 'studentIdBack';
+      case 'vehicle_rc':
+        return 'vehicleRc';
+      default:
+        return backendKey;
+    }
+  }
+
+  String _uiKeyToBackendDocType(String uiKey) {
+    switch (uiKey) {
+      case 'studentIdFront':
+        return 'id_front';
+      case 'studentIdBack':
+        return 'id_back';
+      case 'vehicleRc':
+        return 'vehicle_rc';
+      default:
+        return uiKey;
     }
   }
 
@@ -87,9 +156,9 @@ class _DocumentVerificationScreenState
 
   List<_DocItem> get _activeDocs => _isDriver ? _driverDocs : _riderDocs;
 
-  bool get _allDocsPicked {
+  bool get _allDocsConfirmed {
     for (final d in _activeDocs) {
-      if (!_pickedFiles.containsKey(d.key)) return false;
+      if (!_confirmedDocs.containsKey(d.key)) return false;
     }
     if (_isDriver && _upiCtrl.text.trim().isEmpty) return false;
     return true;
@@ -153,14 +222,11 @@ class _DocumentVerificationScreenState
       final picker = ImagePicker();
       final XFile? file = await picker.pickImage(
         source: source,
-        imageQuality: 65,
-        maxWidth: 1280,
+        imageQuality: 75,
+        maxWidth: 1600,
       );
       if (file == null) return;
-      setState(() {
-        _pickedFiles[key] = file;
-        _error = null;
-      });
+      await _uploadPickedFile(key, file);
     } catch (e) {
       setState(() => _error = 'Could not access ${source == ImageSource.camera ? "camera" : "gallery"}: $e');
     }
@@ -171,32 +237,89 @@ class _DocumentVerificationScreenState
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg'],
-        withData: kIsWeb,
+        withData: true,
       );
       if (result == null || result.files.isEmpty) return;
       final picked = result.files.first;
-      final xfile = kIsWeb && picked.bytes != null
+      final xfile = picked.bytes != null
           ? XFile.fromData(picked.bytes!, name: picked.name)
           : XFile(picked.path!);
-      setState(() {
-        _pickedFiles[key] = xfile;
-        _error = null;
-      });
+      await _uploadPickedFile(key, xfile);
     } catch (e) {
       setState(() => _error = 'Could not pick file: $e');
     }
   }
 
-  // ── Submit via FastAPI -> Upstash Blob -> Firestore ───────────────────────
+  Future<void> _uploadPickedFile(String key, XFile xfile) async {
+    final bytes = await xfile.readAsBytes();
+    if (bytes.length > 5 * 1024 * 1024) {
+      setState(() {
+        _failedKeys[key] = 'File exceeds 5 MB limit.';
+        _error = 'File exceeds 5 MB limit.';
+      });
+      return;
+    }
+
+    setState(() {
+      _pickedFiles[key] = xfile;
+      _pickedBytes[key] = bytes;
+      _confirmedDocs.remove(key);
+      _failedKeys.remove(key);
+      _uploadingKeys.add(key);
+      _uploadProgress[key] = 0.05;
+      _error = null;
+    });
+
+    try {
+      final docType = _uiKeyToBackendDocType(key);
+      final res = _isDriver
+          ? await _uploadService.uploadDriverDocument(
+              documentType: docType,
+              file: xfile,
+              onProgress: (p) {
+                if (mounted) setState(() => _uploadProgress[key] = p);
+              },
+            )
+          : await _uploadService.uploadPassengerDocument(
+              documentType: docType,
+              file: xfile,
+              onProgress: (p) {
+                if (mounted) setState(() => _uploadProgress[key] = p);
+              },
+            );
+
+      final docMeta = (res['document'] is Map)
+          ? Map<String, dynamic>.from(res['document'] as Map)
+          : <String, dynamic>{'key': res['documentId']};
+
+      if (!mounted) return;
+      setState(() {
+        _uploadingKeys.remove(key);
+        _uploadProgress[key] = 1.0;
+        _confirmedDocs[key] = docMeta;
+        _failedKeys.remove(key);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      setState(() {
+        _uploadingKeys.remove(key);
+        _uploadProgress[key] = 0.0;
+        _failedKeys[key] = msg;
+        _error = msg;
+      });
+    }
+  }
+
+  // ── Submit via FastAPI -> Upstash Blob confirmation -> Firestore Admin SDK ─
 
   Future<void> _submit() async {
-    if (!_allDocsPicked) {
-      setState(() => _error = 'Please upload all required documents');
+    if (!_allDocsConfirmed) {
+      setState(() => _error = 'Please upload all required documents and wait for confirmation.');
       return;
     }
     if (_isDriver && !_showDriverReview) {
       if (!(_upiFormKey.currentState?.validate() ?? false)) return;
-      // Show Review step immediately without uploading twice
       setState(() {
         _error = null;
         _showDriverReview = true;
@@ -211,40 +334,13 @@ class _DocumentVerificationScreenState
 
     try {
       final user = _user!;
-      final uid = user.uid;
-      final roleStr = _isDriver ? 'paakan' : 'payani';
-
-      // Upload all documents in parallel (single pass)
-      await Future.wait(
-        _activeDocs.map((doc) {
-          final xfile = _pickedFiles[doc.key]!;
-          return _uploadService.uploadDocument(
-            role: roleStr,
-            userId: uid,
-            docType: doc.key,
-            file: xfile,
-            upiId: _isDriver ? _upiCtrl.text.trim() : null,
-          );
-        }),
-      );
+      if (_isDriver) {
+        await _uploadService.submitDriverDocuments(upiId: _upiCtrl.text.trim());
+      } else {
+        await _uploadService.submitPassengerDocuments();
+      }
 
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
-      final col = _isDriver ? 'drivers' : 'users';
-      await FirebaseFirestore.instance.collection(col).doc(uid).set({
-        if (_isDriver) 'verificationStatus': 'pending',
-        if (!_isDriver) 'studentVerificationStatus': 'pending',
-        if (_isDriver) 'aadhaarStatus': 'uploaded',
-        if (_isDriver) 'licenseStatus': 'uploaded',
-        if (_isDriver) 'vehicleRcStatus': 'uploaded',
-        if (_isDriver) 'photoStatus': 'uploaded',
-        if (!_isDriver) 'studentIdStatus': 'uploaded',
-        if (_isDriver) 'upiId': _upiCtrl.text.trim(),
-        'rejectionReason': '',
-        'verificationUpdatedAt': nowIso,
-      }, SetOptions(merge: true));
-
-      // Update local auth state immediately so router guard allows /home or /driver/home
       final updatedUser = _isDriver
           ? user.copyWith(
               aadhaarStatus: DocStatus.uploaded,
@@ -268,8 +364,15 @@ class _DocumentVerificationScreenState
       ref.read(authStateProvider.notifier).updateProfile(updatedUser);
 
       if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Documents submitted successfully for verification!'),
+          backgroundColor: Color(0xFF10B981),
+        ),
+      );
       context.go(_isDriver ? '/driver/home' : '/home');
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isSubmitting = false;
         _error = e.toString().replaceFirst('Exception: ', '');
@@ -402,16 +505,30 @@ class _DocumentVerificationScreenState
 
   Widget _buildProgressBar() {
     final total = _activeDocs.length + (_isDriver ? 1 : 0);
-    int done = _pickedFiles.length;
-    if (_isDriver && _upiCtrl.text.trim().isNotEmpty) done++;
-    final pct = total == 0 ? 0.0 : (done / total).clamp(0.0, 1.0);
+    int done = _confirmedDocs.length;
+    double progressSum = 0.0;
+    for (final d in _activeDocs) {
+      if (_confirmedDocs.containsKey(d.key)) {
+        progressSum += 1.0;
+      } else {
+        progressSum += (_uploadProgress[d.key] ?? 0.0);
+      }
+    }
+    if (_isDriver && _upiCtrl.text.trim().isNotEmpty) {
+      done++;
+      progressSum += 1.0;
+    }
+    final pct = total == 0 ? 0.0 : (progressSum / total).clamp(0.0, 1.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('$done / $total uploaded',
+            Text(
+                _isRestoring
+                    ? 'Checking uploaded documents...'
+                    : '$done / $total uploaded',
                 style: const TextStyle(color: Colors.white70, fontSize: 12)),
             Text('${(pct * 100).toInt()}%',
                 style: const TextStyle(
@@ -424,7 +541,7 @@ class _DocumentVerificationScreenState
         ClipRRect(
           borderRadius: BorderRadius.circular(4),
           child: LinearProgressIndicator(
-            value: pct,
+            value: _isRestoring ? null : pct,
             backgroundColor: Colors.white24,
             valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
             minHeight: 6,
@@ -457,18 +574,33 @@ class _DocumentVerificationScreenState
   }
 
   Widget _buildDocCard(_DocItem doc) {
-    final picked = _pickedFiles.containsKey(doc.key);
+    final confirmed = _confirmedDocs.containsKey(doc.key);
+    final uploading = _uploadingKeys.contains(doc.key);
+    final failedMsg = _failedKeys[doc.key];
+    final progress = _uploadProgress[doc.key] ?? 0.0;
+    final hasFileOrConfirmed = confirmed || _pickedFiles.containsKey(doc.key);
+    final confirmedMeta = _confirmedDocs[doc.key];
+    final fileName = _pickedFiles[doc.key]?.name ??
+        confirmedMeta?['fileName']?.toString() ??
+        '';
+    final isPdf = fileName.toLowerCase().endsWith('.pdf') ||
+        confirmedMeta?['mimeType'] == 'application/pdf';
+
     return GestureDetector(
-      onTap: () => _pickImage(doc.key),
+      onTap: uploading ? null : () => _pickImage(doc.key),
       child: Container(
         margin: const EdgeInsets.only(top: 14),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: picked ? const Color(0xFFEFF6FF) : Colors.white,
+          color: confirmed
+              ? const Color(0xFFEFF6FF)
+              : (failedMsg != null ? const Color(0xFFFEF2F2) : Colors.white),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: picked ? _blue : const Color(0xFFE2E8F0),
-            width: picked ? 1.5 : 1,
+            color: failedMsg != null
+                ? const Color(0xFFEF4444)
+                : (confirmed ? _blue : const Color(0xFFE2E8F0)),
+            width: (confirmed || failedMsg != null) ? 1.5 : 1,
           ),
           boxShadow: [
             BoxShadow(
@@ -478,61 +610,177 @@ class _DocumentVerificationScreenState
             ),
           ],
         ),
-        child: Row(
+        child: Column(
           children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: picked
-                    ? _blue.withValues(alpha: 0.1)
-                    : const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(10),
+            Row(
+              children: [
+                GestureDetector(
+                  onTap: hasFileOrConfirmed ? () => _previewDocument(doc.key, doc.title, isPdf) : null,
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: confirmed
+                          ? _blue.withValues(alpha: 0.1)
+                          : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: hasFileOrConfirmed
+                        ? _buildThumbnail(doc.key, isPdf)
+                        : Icon(doc.icon, color: const Color(0xFF64748B), size: 24),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(doc.title,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: confirmed ? _navy : const Color(0xFF1E293B),
+                          )),
+                      const SizedBox(height: 2),
+                      Text(
+                        uploading
+                            ? 'Uploading to Upstash Blob... ${(progress * 100).toInt()}%'
+                            : (failedMsg != null
+                                ? failedMsg
+                                : (confirmed && fileName.isNotEmpty
+                                    ? 'Uploaded • $fileName'
+                                    : doc.hint)),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: failedMsg != null
+                              ? const Color(0xFFDC2626)
+                              : const Color(0xFF64748B),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (uploading)
+                  SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      value: progress > 0 ? progress : null,
+                      strokeWidth: 2.5,
+                      color: _blue,
+                    ),
+                  )
+                else if (failedMsg != null && _pickedFiles.containsKey(doc.key))
+                  TextButton.icon(
+                    onPressed: () => _uploadPickedFile(doc.key, _pickedFiles[doc.key]!),
+                    icon: const Icon(Icons.refresh, size: 16, color: Color(0xFFDC2626)),
+                    label: const Text('Retry',
+                        style: TextStyle(fontSize: 12, color: Color(0xFFDC2626))),
+                  )
+                else
+                  Icon(
+                    confirmed ? Icons.check_circle : Icons.upload_file_outlined,
+                    color: confirmed ? Colors.green : const Color(0xFF94A3B8),
+                    size: 22,
+                  ),
+              ],
+            ),
+            if (uploading) ...[
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: progress > 0 ? progress : null,
+                  backgroundColor: const Color(0xFFE2E8F0),
+                  valueColor: const AlwaysStoppedAnimation<Color>(_blue),
+                  minHeight: 4,
+                ),
               ),
-              child: picked
-                  ? _buildThumbnail(doc.key)
-                  : Icon(doc.icon, color: const Color(0xFF64748B), size: 24),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(doc.title,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: picked ? _navy : const Color(0xFF1E293B),
-                      )),
-                  const SizedBox(height: 2),
-                  Text(doc.hint,
-                      style: const TextStyle(
-                          fontSize: 12, color: Color(0xFF64748B))),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Icon(
-              picked ? Icons.check_circle : Icons.upload_file_outlined,
-              color: picked ? Colors.green : const Color(0xFF94A3B8),
-              size: 22,
-            ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildThumbnail(String key) {
-    final f = _pickedFiles[key];
-    if (f == null) return const Icon(Icons.image_outlined);
-    if (!kIsWeb) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Image.file(File(f.path), fit: BoxFit.cover),
+  Future<void> _previewDocument(String key, String title, bool isPdf) async {
+    final bytes = _pickedBytes[key];
+    if (!isPdf && bytes != null) {
+      if (!mounted) return;
+      showDialog(
+        context: context,
+        builder: (ctx) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(title,
+                          style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 420),
+                child: Image.memory(bytes, fit: BoxFit.contain),
+              ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
+
+    final blobKey = _confirmedDocs[key]?['key']?.toString();
+    if (blobKey != null && blobKey.isNotEmpty) {
+      try {
+        final url = await _uploadService.getSignedDocumentUrl(blobKey);
+        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not open preview: $e')),
+          );
+        }
+      }
+    }
+  }
+
+  Widget _buildThumbnail(String key, bool isPdf) {
+    if (isPdf) {
+      return const Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.picture_as_pdf, color: Color(0xFFDC2626), size: 22),
+          Text('PDF', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700)),
+        ],
       );
     }
-    return const Icon(Icons.check_circle, color: Colors.green, size: 28);
+    final bytes = _pickedBytes[key];
+    if (bytes != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.memory(bytes, fit: BoxFit.cover),
+      );
+    }
+    if (_confirmedDocs.containsKey(key)) {
+      return const Icon(Icons.verified_outlined, color: _blue, size: 24);
+    }
+    return const Icon(Icons.image_outlined);
   }
 
   Widget _buildUpiSection() {
@@ -655,8 +903,10 @@ class _DocumentVerificationScreenState
                   children: [
                     const Icon(Icons.check_circle, color: Colors.green, size: 18),
                     const SizedBox(width: 8),
-                    Expanded(child: Text('${d.title} (${_pickedFiles[d.key]?.name ?? "Uploaded"})',
-                        style: const TextStyle(fontSize: 13))),
+                    Expanded(
+                        child: Text(
+                            '${d.title} (${_pickedFiles[d.key]?.name ?? _confirmedDocs[d.key]?['fileName'] ?? "Uploaded"})',
+                            style: const TextStyle(fontSize: 13))),
                   ],
                 ),
               )),
@@ -666,11 +916,13 @@ class _DocumentVerificationScreenState
   }
 
   Widget _buildSubmitButton() {
+    final canSubmit =
+        _allDocsConfirmed && !_isSubmitting && _uploadingKeys.isEmpty;
     return SizedBox(
       width: double.infinity,
       height: 52,
       child: ElevatedButton(
-        onPressed: (_allDocsPicked && !_isSubmitting) ? _submit : null,
+        onPressed: canSubmit ? _submit : null,
         style: ElevatedButton.styleFrom(
           backgroundColor: _blue,
           disabledBackgroundColor: const Color(0xFF93C5FD),
