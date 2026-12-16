@@ -18,7 +18,7 @@ from typing import Optional, Any
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Depends, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, HTTPException, Depends, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import re
@@ -2082,6 +2082,212 @@ async def websocket_drivers(websocket: WebSocket):
         manager.disconnect(websocket, room)
     except Exception:
         manager.disconnect(websocket, room)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# ADMIN VERIFICATION ENDPOINTS
+# ═══════════════════════════════════════════════════════════════════════
+def verify_admin_token(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)) -> dict:
+    """Verify Firebase ID token or Payano JWT and ensure caller has admin role."""
+    if not credentials or not credentials.credentials:
+        raise HTTPException(status_code=401, detail="Access token missing")
+
+    token = credentials.credentials.strip()
+
+    # 1. Try Payano FastAPI JWT decode
+    try:
+        from main import decode_token
+        payload = decode_token(token)
+        uid = str(payload.get("uid") or "").strip()
+        role = str(payload.get("role") or "").lower()
+        if uid and role == 'admin':
+            return {"uid": uid, "role": "admin"}
+    except HTTPException:
+        pass
+    except Exception:
+        pass
+
+    # 2. Try Firebase ID Token via Firebase Admin SDK
+    try:
+        from firebase_admin import auth as fb_auth
+        decoded = fb_auth.verify_id_token(token)
+        uid = str(decoded.get("uid") or "").strip()
+        role = str(decoded.get("role") or "").lower()
+        if uid and role == 'admin':
+            return {"uid": uid, "role": "admin"}
+    except Exception:
+        pass
+
+    raise HTTPException(status_code=403, detail="Admin authorization required")
+
+
+@app.get("/admin/{collection}/status")
+async def admin_get_verification_status(
+    collection: str,
+    credentials: dict = Depends(verify_admin_token),
+):
+    """Get verification status counts for all users/drivers in a collection."""
+    # Normalize collection name
+    norm_collection = collection.lower()
+    if norm_collection not in ('users', 'drivers'):
+        raise HTTPException(status_code=400, detail="Invalid collection. Must be 'users' or 'drivers'.")
+
+    # Verify admin role
+    if credentials.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Admin authorization required")
+
+    # Determine target Firestore collection
+    target_collection = 'drivers' if norm_collection == 'drivers' else 'users'
+
+    # Use in-memory store as primary, Firestore as fallback
+    all_docs: List[dict] = list(_MEM_DB.get(target_collection, {}).values())
+
+    # Count statuses
+    pending = 0
+    approved = 0
+    rejected = 0
+
+    for data in all_docs:
+        # Normalize data to dict
+        if isinstance(data, dict):
+            pass
+        else:
+            data = dict(data) if hasattr(data, 'items') else {}
+
+        status_val = data.get('verificationStatus') or data.get('studentVerificationStatus') or 'pending'
+        status_lower = str(status_val).lower()
+
+        if status_lower in ('pending', 'submitted', 'pending_verification'):
+            pending += 1
+        elif status_lower in ('approved', 'verified'):
+            approved += 1
+        elif status_lower == 'rejected':
+            rejected += 1
+
+    return {
+        "status": "success",
+        "collection": norm_collection,
+        "pending": pending,
+        "approved": approved,
+        "rejected": rejected,
+    }
+
+
+@app.post("/admin/{collection}/{uid}/approve")
+async def admin_approve_user(
+    collection: str,
+    uid: str,
+    credentials: dict = Depends(verify_admin_token),
+):
+    """Approve a user or driver application."""
+    # Verify admin role
+    if credentials.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Admin authorization required")
+
+    norm_collection = collection.lower()
+    if norm_collection not in ('users', 'drivers'):
+        raise HTTPException(status_code=400, detail="Invalid collection")
+
+    target_collection = 'drivers' if norm_collection == 'drivers' else 'users'
+
+    # Verify the user/driver exists
+    doc = await db_get(target_collection, uid)
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"{norm_collection.capitalize()} not found")
+
+    now = datetime.now(timezone.utc).isoformat()
+
+    # Update the main document
+    await db_update(target_collection, uid, {
+        'verificationStatus': 'approved',
+        'studentVerificationStatus': 'approved',
+        'verificationUpdatedAt': now,
+        'updatedAt': now,
+        'approvedByAdmin': credentials.get('uid', 'admin'),
+        'approvedAt': datetime.now(timezone.utc).isoformat(),
+    })
+
+    # Update driverApplications sub-collection if drivers
+    if norm_collection == 'drivers':
+        await db_update('driverApplications', uid, {
+            'applicationStatus': 'approved',
+            'reviewedAt': datetime.now(timezone.utc).isoformat(),
+            'reviewedBy': credentials.get('uid', 'admin'),
+        })
+
+    return {
+        "status": "success",
+        "message": f"{norm_collection.capitalize()} approved successfully",
+        "uid": uid,
+        "collection": norm_collection,
+    }
+
+
+@app.post("/admin/{collection}/{uid}/reject")
+async def admin_reject_user(
+    collection: str,
+    uid: str,
+    credentials: dict = Depends(verify_admin_token),
+    req: Request = None,
+):
+    """Reject a user or driver application."""
+    # Verify admin role
+    if credentials.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Admin authorization required")
+
+    norm_collection = collection.lower()
+    if norm_collection not in ('users', 'drivers'):
+        raise HTTPException(status_code=400, detail="Invalid collection")
+
+    target_collection = 'drivers' if norm_collection == 'drivers' else 'users'
+
+    # Verify the user/driver exists
+    doc = await db_get(target_collection, uid)
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"{norm_collection.capitalize()} not found")
+
+    # Get rejection reason from body
+    body = {}
+    if req:
+        try:
+            body = await req.json()
+        except Exception:
+            body = {}
+
+    rejection_reason = (body.get('rejectionReason') or '').strip()
+
+    if not rejection_reason:
+        raise HTTPException(status_code=400, detail="Rejection reason is required")
+
+    now = datetime.now(timezone.utc).isoformat()
+
+    # Update the main document
+    await db_update(target_collection, uid, {
+        'verificationStatus': 'rejected',
+        'studentVerificationStatus': 'rejected',
+        'rejectionReason': rejection_reason,
+        'verificationUpdatedAt': now,
+        'updatedAt': now,
+        'rejectedByAdmin': credentials.get('uid', 'admin'),
+        'rejectedAt': datetime.now(timezone.utc).isoformat(),
+    })
+
+    # Update driverApplications sub-collection if drivers
+    if norm_collection == 'drivers':
+        await db_update('driverApplications', uid, {
+            'applicationStatus': 'rejected',
+            'reviewedAt': datetime.now(timezone.utc).isoformat(),
+            'reviewedBy': credentials.get('uid', 'admin'),
+            'rejectionReason': rejection_reason,
+        })
+
+    return {
+        "status": "success",
+        "message": f"{norm_collection.capitalize()} rejected successfully",
+        "uid": uid,
+        "collection": norm_collection,
+        "rejectionReason": rejection_reason,
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════
