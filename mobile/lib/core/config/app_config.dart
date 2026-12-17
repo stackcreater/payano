@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:dio/dio.dart';
 
 class AppConfig {
   static Future<void> init() async {
@@ -84,4 +85,23 @@ class AppConfig {
   // Admin credentials from .env
   static String get adminUsername => _getEnv('ADMIN_USERNAME', 'admin');
   static String get adminPassword => _getEnv('ADMIN_PASSWORD', 'Admin@5645');
+
+  /// Dio client for API requests
+  static Dio get dio => _dio ??= _initDio();
+  static Dio _dio = Dio();
+
+  static Dio _initDio() {
+    final baseUrl = apiBaseUrl;
+    final dio = Dio(BaseOptions(
+      baseUrl: baseUrl,
+      connectTimeout: const Duration(seconds: 30),
+      receiveTimeout: const Duration(seconds: 30),
+      sendTimeout: const Duration(seconds: 30),
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+    ));
+    return dio;
+  }
 }

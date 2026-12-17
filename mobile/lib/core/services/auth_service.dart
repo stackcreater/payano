@@ -1055,63 +1055,97 @@ class AuthService {
     required String currentPassword,
     required String newPassword,
   }) async {
-    // 1. Firebase Auth user update
+    // 1. Firebase Auth user update - reauthenticate then update password
     final firebaseUser = _auth.currentUser;
-    if (firebaseUser != null) {
-      try {
-        if (firebaseUser.email != null && firebaseUser.email!.isNotEmpty) {
-          final cred = EmailAuthProvider.credential(
-            email: firebaseUser.email!,
-            password: currentPassword,
+    if (firebaseUser == null) {
+      throw Exception('User is not authenticated. Please log in again.');
+    }
+
+    // Determine the appropriate credential based on the user's sign-in provider
+    final cred = _getReauthCredential(firebaseUser, currentPassword);
+
+    try {
+      await firebaseUser.reauthenticateWithCredential(cred);
+    } on FirebaseAuthException catch (e) {
+      // Convert Firebase auth errors to user-friendly messages
+      switch (e.code) {
+        case 'requires-recent-login':
+          throw Exception(
+            'Please log in again first. Your session has expired. '
+            'Sign out and sign in again to update your password.',
           );
-          await firebaseUser.reauthenticateWithCredential(cred);
-        }
-        await firebaseUser.updatePassword(newPassword);
-        return;
-      } on FirebaseAuthException catch (e) {
-        if (e.code == 'wrong-password') {
+        case 'wrong-password':
+        case 'invalid-credential':
           throw Exception('Current password is incorrect.');
-        }
-        try {
-          await firebaseUser.updatePassword(newPassword);
-          return;
-        } catch (_) {}
+        case 'user-not-found':
+          throw Exception('User account not found.');
+        case 'user-disabled':
+          throw Exception('User account has been disabled.');
+        case 'invalid-email':
+          throw Exception('Invalid email address.');
+        default:
+          throw Exception('Authentication failed: ${e.message}');
       }
     }
 
-    // 2. Call backend REST API
+    // 2. Update the password
     try {
-      const storage = FlutterSecureStorage();
-      final token = await storage.read(key: 'jwt_token');
-      final res = await _dio.post(
-        '${AppConfig.apiBaseUrl}/auth/change-password',
-        data: {
-          'userId': _currentUser?.uid,
-          'currentPassword': currentPassword,
-          'newPassword': newPassword,
-        },
-        options: Options(
-          headers: token != null ? {'Authorization': 'Bearer $token'} : null,
-        ),
-      );
-      if (res.statusCode == 200) return;
-    } catch (_) {}
-
-    // 3. Fallback: Update user/driver document in Cloud Firestore
-    if (_currentUser != null) {
-      final collection = _currentUser!.role == UserRole.driver ? 'drivers' : 'users';
-      await _firestore.collection(collection).doc(_currentUser!.uid).set({
-        'passwordHash': _hashPassword(newPassword),
-        'password': FieldValue.delete(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-      return;
+      await firebaseUser.updatePassword(newPassword);
+    } on FirebaseAuthException catch (e) {
+      switch (e.code) {
+        case 'weak-password':
+          throw Exception(
+            'The provided new password is too weak. '
+            'Please choose a stronger password (minimum 6 characters).',
+          );
+        case 'requires-recent-login':
+          throw Exception(
+            'Please log in again first. Your session has expired. '
+            'Sign out and sign in again to update your password.',
+          );
+        case 'invalid-credential':
+          throw Exception('Authentication failed. Please try again.');
+        default:
+          throw Exception('Failed to update password: ${e.message}');
+      }
     }
-
-    throw Exception('Unable to update password. Please check your credentials.');
   }
 
-  Future<void> signOut() async {
+  /// Gets the appropriate reauthentication credential for the user's sign-in provider.
+  AuthCredential _getReauthCredential(User user, String currentPassword) {
+    // Check if the user signed in with email/password provider
+    final email = user.email;
+    if (email != null && email.isNotEmpty) {
+      // Check if this is an email/password user by looking at their providers
+      final providerIds = user.providerData.map((p) => p.providerId).toList();
+      if (providerIds.contains('password') || providerIds.contains('email')) {
+        // Email/password user - use EmailAuthProvider
+        return EmailAuthProvider.credential(
+          email: email,
+          password: currentPassword,
+        );
+      }
+    }
+
+    // For users without a password provider (e.g., Google Sign-In only),
+    // fall back to EmailAuthProvider with the email if available.
+    // If reauthentication fails, the user will need to sign in with their original provider.
+    if (email != null && email.isNotEmpty) {
+      return EmailAuthProvider.credential(
+        email: email,
+        password: currentPassword,
+      );
+    }
+
+    // If no email and no password provider, throw a clear error
+    throw Exception(
+      'Unable to determine authentication method. '
+      'Password change is only available for email/password accounts. '
+      'Please sign in with your email and password or contact support.',
+    );
+  }
+
+    Future<void> signOut() async {
     try {
       await _auth.signOut();
     } catch (_) {}

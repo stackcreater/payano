@@ -187,13 +187,19 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                         errorMessage = null;
                       });
 
-                      final messenger = ScaffoldMessenger.of(this.context);
+                      final messenger = ScaffoldMessenger.of(context);
                       try {
                         await ref.read(authServiceProvider).changePassword(
                           currentPassword: currentPass,
                           newPassword: newPass,
                         );
 
+                        // Clear password fields
+                        currentPassController.clear();
+                        newPassController.clear();
+                        confirmPassController.clear();
+
+                        // Close dialog
                         if (ctx.mounted) {
                           Navigator.pop(ctx);
                         }
@@ -210,7 +216,8 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                               behavior: SnackBarBehavior.floating,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
-                          );
+                          ),
+                        );
                       } catch (e) {
                         setDialogState(() {
                           isLoading = false;

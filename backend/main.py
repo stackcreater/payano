@@ -133,10 +133,13 @@ from blob_storage import (
     driver_doc_router,
     documents_router,
 )
+from notification_routes import router as notification_router
+
 app.include_router(blob_router)
 app.include_router(passenger_doc_router)
 app.include_router(driver_doc_router)
 app.include_router(documents_router)
+app.include_router(notification_router)
 
 security = HTTPBearer(auto_error=False)
 

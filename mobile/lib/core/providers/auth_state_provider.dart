@@ -47,6 +47,39 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
   void updateProfile(UserModel updated) {
     state = _buildState(updated);
   }
+
+  /// Set admin user from backend login response.
+  /// This creates an admin session without requiring Firebase custom claims.
+  void setAdminUser({
+    required String uid,
+    required String name,
+    required String email,
+  }) {
+    final adminUser = UserModel(
+      uid: uid,
+      username: 'admin',
+      phone: '',
+      name: name,
+      email: email,
+      profileImage: '',
+      role: UserRole.admin,
+      rating: 5.0,
+      walletBalance: 0.0,
+      verificationStatus: 'verified',
+      studentVerificationStatus: 'verified',
+      profileSetupCompleted: true,
+      rejectionReason: '',
+    );
+
+    state = AuthState(
+      isAuthenticated: true,
+      isProfileComplete: true,
+      isDocumentsSubmitted: true,
+      isDocumentsVerified: true,
+      role: UserRole.admin,
+      profile: adminUser,
+    );
+  }
 }
 
 final authStateProvider =
@@ -58,4 +91,17 @@ final authStateProvider =
 /// Convenience: quick access to the full UserModel anywhere in the app.
 final currentUserProvider = Provider<UserModel?>((ref) {
   return ref.watch(authStateProvider).profile;
+});
+
+// Admin-specific providers
+final adminUidProvider = Provider<String?>((ref) {
+  final state = ref.watch(authStateProvider);
+  return state.isAuthenticated && state.role == UserRole.admin
+      ? state.profile?.uid
+      : null;
+});
+
+final isAdminProvider = Provider<bool>((ref) {
+  final state = ref.watch(authStateProvider);
+  return state.isAuthenticated && state.role == UserRole.admin;
 });
