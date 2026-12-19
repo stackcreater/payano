@@ -40,13 +40,17 @@ if sys.stdout.encoding != 'utf-8':
 # Load environment variables - ONLY from fastapi_server's own scope (not backend root)
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), '.env'))
 
-JWT_SECRET = os.getenv('JWT_SECRET', 'payano_jwt_secret_key_2026')
+JWT_SECRET = os.getenv('JWT_SECRET') or secrets.token_urlsafe(32)
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')
-ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', 'Admin@5645')
+ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', '')
 PORT = int(os.getenv('PORT', os.getenv('FASTAPI_PORT', '8000')))
-MAPPLS_REST_API_KEY = os.getenv('MAPPLS_REST_API_KEY', 'lysefwrspgoakwmvfjbtodnlymvhkbyrsjwg')
+MAPPLS_REST_API_KEY = os.getenv('MAPPLS_REST_API_KEY', '')
 
 latest_ride_request = None
+if not os.getenv('JWT_SECRET'):
+    print("[WARN] JWT_SECRET not set in env; using ephemeral secret for this process")
+if not ADMIN_PASSWORD:
+    print("[WARN] ADMIN_PASSWORD not set in env; admin password login disabled")
 if MAPPLS_REST_API_KEY:
     print("[OK] Mappls REST API Key configured")
 
@@ -133,13 +137,14 @@ from blob_storage import (
     driver_doc_router,
     documents_router,
 )
-from notification_routes import router as notification_router
+from notification_routes import router as notification_router, fcm_compat_router
 
 app.include_router(blob_router)
 app.include_router(passenger_doc_router)
 app.include_router(driver_doc_router)
 app.include_router(documents_router)
 app.include_router(notification_router)
+app.include_router(fcm_compat_router)
 
 security = HTTPBearer(auto_error=False)
 
@@ -398,10 +403,10 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
 
 # ─── In-Memory Storage Cache (Ensures 100% Reliable Synchronization) ─
 _MEM_DB: dict[str, dict[str, dict]] = {
-    "users": {},
-    "drivers": {},
+    "payani": {},
+    "paakan": {},
     "rides": {},
-    "driver_registrations": {},
+    "notifications": {},
 }
 
 # ─── Firestore Helpers ────────────────────────────────────────────────
@@ -410,9 +415,13 @@ def uid_generator(prefix: str = 'usr') -> str:
     return f"{prefix}_{int(datetime.now().timestamp() * 1000)}_{suffix}"
 
 def get_collection(role: str) -> str:
-    return 'drivers' if role == 'driver' else 'users'
+    return 'paakan' if role in ('driver', 'paakan', 'paagan') else 'payani'
 
 async def db_get(collection: str, doc_id: str) -> Optional[dict]:
+    if collection == "users":
+        collection = "payani"
+    elif collection == "drivers":
+        collection = "paakan"
     # Check Firestore first if connected
     if db is not None:
         try:
@@ -443,6 +452,11 @@ async def db_query_where(collection: str, field: str, value: str) -> Optional[di
     return None
 
 async def db_set(collection: str, doc_id: str, data: dict, merge: bool = False) -> bool:
+    if collection == "users":
+        collection = "payani"
+    elif collection == "drivers":
+        collection = "paakan"
+
     _MEM_DB.setdefault(collection, {})
     if merge and doc_id in _MEM_DB[collection]:
         _MEM_DB[collection][doc_id].update(data)
@@ -457,10 +471,15 @@ async def db_set(collection: str, doc_id: str, data: dict, merge: bool = False) 
             else:
                 ref.set(data)
         except Exception as e:
-            print(f"Firestore set error: {e}")
+            print(f"Firestore set error ({collection}/{doc_id}): {e}")
     return True
 
 async def db_update(collection: str, doc_id: str, data: dict) -> bool:
+    if collection == "users":
+        collection = "payani"
+    elif collection == "drivers":
+        collection = "paakan"
+
     _MEM_DB.setdefault(collection, {})
     if doc_id in _MEM_DB[collection]:
         _MEM_DB[collection][doc_id].update(data)
@@ -469,9 +488,9 @@ async def db_update(collection: str, doc_id: str, data: dict) -> bool:
 
     if db is not None:
         try:
-            db.collection(collection).document(doc_id).update(data)
+            db.collection(collection).document(doc_id).set(data, merge=True)
         except Exception as e:
-            print(f"Firestore update error: {e}")
+            print(f"Firestore update error ({collection}/{doc_id}): {e}")
     return True
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -708,8 +727,8 @@ async def login(req: LoginRequest):
     if not login_query:
         raise HTTPException(status_code=400, detail="Username, Phone, or Email is required.")
 
-    # Admin check
-    if login_query == ADMIN_USERNAME and req.password == ADMIN_PASSWORD:
+    # Admin check (only active when ADMIN_PASSWORD is configured via env)
+    if ADMIN_PASSWORD and login_query == ADMIN_USERNAME and hmac.compare_digest(req.password, ADMIN_PASSWORD):
         if req.role != 'driver':
             raise HTTPException(status_code=400, detail="Admin login is only allowed under Driver tab.")
         admin_user = {
@@ -766,13 +785,14 @@ async def me(current_user: dict = Depends(get_current_user)):
     else:
         cached = await redis_client.get_cached_user(uid)
     if cached:
-        return {"status": "success", "user": cached, "source": "redis_cache"}
+        safe_cached = {k: v for k, v in cached.items() if k not in ('password', 'passwordHash', '_id')}
+        return {"status": "success", "user": safe_cached, "source": "redis_cache"}
 
     collection = get_collection(role)
     data = await db_get(collection, uid)
     if not data:
         raise HTTPException(status_code=404, detail="User not found")
-    response_data = {k: v for k, v in data.items() if k not in ('password', '_id')}
+    response_data = {k: v for k, v in data.items() if k not in ('password', 'passwordHash', '_id')}
 
     # Populate Redis Cache
     if role == 'driver':
@@ -2130,17 +2150,17 @@ async def admin_get_verification_status(
     credentials: dict = Depends(verify_admin_token),
 ):
     """Get verification status counts for all users/drivers in a collection."""
-    # Normalize collection name
+    # Normalize collection name (accept payani/paakan and legacy users/drivers)
     norm_collection = collection.lower()
-    if norm_collection not in ('users', 'drivers'):
-        raise HTTPException(status_code=400, detail="Invalid collection. Must be 'users' or 'drivers'.")
+    if norm_collection not in ('users', 'drivers', 'payani', 'paakan'):
+        raise HTTPException(status_code=400, detail="Invalid collection. Must be 'payani' or 'paakan'.")
 
     # Verify admin role
     if credentials.get('role') != 'admin':
         raise HTTPException(status_code=403, detail="Admin authorization required")
 
     # Determine target Firestore collection
-    target_collection = 'drivers' if norm_collection == 'drivers' else 'users'
+    target_collection = 'paakan' if norm_collection in ('drivers', 'paakan') else 'payani'
 
     # Use in-memory store as primary, Firestore as fallback
     all_docs: List[dict] = list(_MEM_DB.get(target_collection, {}).values())
@@ -2188,10 +2208,10 @@ async def admin_approve_user(
         raise HTTPException(status_code=403, detail="Admin authorization required")
 
     norm_collection = collection.lower()
-    if norm_collection not in ('users', 'drivers'):
+    if norm_collection not in ('users', 'drivers', 'payani', 'paakan'):
         raise HTTPException(status_code=400, detail="Invalid collection")
 
-    target_collection = 'drivers' if norm_collection == 'drivers' else 'users'
+    target_collection = 'paakan' if norm_collection in ('drivers', 'paakan') else 'payani'
 
     # Verify the user/driver exists
     doc = await db_get(target_collection, uid)
@@ -2239,10 +2259,10 @@ async def admin_reject_user(
         raise HTTPException(status_code=403, detail="Admin authorization required")
 
     norm_collection = collection.lower()
-    if norm_collection not in ('users', 'drivers'):
+    if norm_collection not in ('users', 'drivers', 'payani', 'paakan'):
         raise HTTPException(status_code=400, detail="Invalid collection")
 
-    target_collection = 'drivers' if norm_collection == 'drivers' else 'users'
+    target_collection = 'paakan' if norm_collection in ('drivers', 'paakan') else 'payani'
 
     # Verify the user/driver exists
     doc = await db_get(target_collection, uid)

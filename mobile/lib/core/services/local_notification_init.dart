@@ -1,7 +1,7 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'dart:io' as io;
 import 'package:payano_mobile/core/services/notification_service.dart';
 
 /// Initialize Flutter Local Notifications plugin
@@ -10,22 +10,16 @@ Future<void> initLocalNotifications(
   final androidSettings = AndroidInitializationSettings(
     '@mipmap/ic_launcher',
   );
-  final iOSSettings = DarwinInitializationSettings(
-    onDidReceiveLocalNotification: (int id, String? title, String? body,
-        String? payload) async {
-      // Handle did receive local notification on iOS
-      return false;
-    },
-  );
-  final linuxSettings = LinuxInitializationSettings(
-    defaultDelegateCallbackHeader: 'header',
-    defaultDelegateCallbackBody: 'body',
+
+  final iOSSettings = DarwinInitializationSettings();
+
+  final initializationSettings = InitializationSettings(
+    android: androidSettings,
+    iOS: iOSSettings,
   );
 
   await localNotificationsPlugin.initialize(
-    androidSettings,
-    iOSSettings: iOSSettings,
-    linuxSettings: linuxSettings,
+    initializationSettings,
     onDidReceiveNotificationResponse: (NotificationResponse response) async {
       // Handle notification click
       final payload = response.payload;
@@ -75,7 +69,7 @@ Future<void> _showForegroundLocalNotification(RemoteMessage message) async {
   final flutterLocalNotificationsPlugin =
       FlutterLocalNotificationsPlugin();
 
-  const androidPlatformChannelSpecifics = AndroidNotificationDetails(
+  final androidPlatformChannelSpecifics = AndroidNotificationDetails(
     'payano_notifications',
     'Payano Notifications',
     importance: Importance.high,
@@ -83,7 +77,6 @@ Future<void> _showForegroundLocalNotification(RemoteMessage message) async {
     enableLights: true,
     enableVibration: true,
     playSound: true,
-    sound: AndroidNotification.sound,
     color: Color(0xFF66BB6A),
     icon: '@mipmap/ic_launcher',
   );
@@ -92,7 +85,7 @@ Future<void> _showForegroundLocalNotification(RemoteMessage message) async {
     presentSound: true,
   );
 
-  const platformChannelSpecifics = NotificationDetails(
+  final platformChannelSpecifics = NotificationDetails(
     android: androidPlatformChannelSpecifics,
     iOS: iOSPlatformChannelSpecifics,
   );

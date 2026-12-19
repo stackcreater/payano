@@ -196,14 +196,26 @@ class VerificationUploadService {
     required String filename,
   }) async {
     final safeName = filename.isNotEmpty ? filename : 'profile_photo.jpg';
-    return _uploadWithRetry(
-      url: '${AppConfig.apiBaseUrl}/verifications/profile-image',
-      buildFormData: () => FormData.fromMap({
-        'role': role,
-        'user_id': userId,
-        'file': MultipartFile.fromBytes(bytes, filename: safeName),
-      }),
-    );
+    FormData buildData() => FormData.fromMap({
+          'role': role,
+          'user_id': userId,
+          'file': MultipartFile.fromBytes(bytes, filename: safeName),
+        });
+
+    try {
+      return await _uploadWithRetry(
+        url: '${AppConfig.apiBaseUrl}/api/documents/profile-image',
+        buildFormData: buildData,
+      );
+    } catch (e) {
+      if (e.toString().contains('404')) {
+        return await _uploadWithRetry(
+          url: '${AppConfig.apiBaseUrl}/verifications/profile-image',
+          buildFormData: buildData,
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>> _uploadWithRetry({

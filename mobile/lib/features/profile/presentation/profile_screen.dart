@@ -252,11 +252,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                   : (isRejected ? 'Rejected' : 'Unverified')),
                           'Status',
                           statusColor),
-                      _statCol(
-                          Icons.star_outline,
-                          (user?.rating ?? 5.0).toStringAsFixed(1),
-                          'Rating',
-                          const Color(0xFFF59E0B)),
                     ],
                   ),
                 ],
@@ -303,18 +298,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
 
             const SizedBox(height: 20),
-            const _SectionTitle('Payments & Support'),
+            const _SectionTitle('Support & Settings'),
             Container(
               decoration: _cardDeco(),
               child: Column(
                 children: [
-                  _menuTile(
-                    icon: Icons.account_balance_wallet_outlined,
-                    title: 'Payment Methods',
-                    subtitle: 'Manage your payment options',
-                    onTap: () => context.push('/payment-method'),
-                  ),
-                  const Divider(height: 1, indent: 56),
                   _menuTile(
                     icon: Icons.support_agent_outlined,
                     title: 'Help & Support',

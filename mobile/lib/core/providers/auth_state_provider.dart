@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../shared/models/user_model.dart';
 import '../services/auth_service.dart';
+import '../services/notification_service.dart';
 
 // ── Global AuthState notifier (single source of truth) ───────────────────────
 class AuthStateNotifier extends StateNotifier<AuthState> {
@@ -24,6 +25,10 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
   }
 
   AuthState _buildState(UserModel user) {
+    final roleStr = user.role == UserRole.driver ? 'driver' : 'rider';
+    NotificationService()
+        .initialize(userId: user.uid, userRole: roleStr)
+        .catchError((_) {});
     return AuthState(
       isAuthenticated: true,
       isProfileComplete: user.profileSetupCompleted || user.name.isNotEmpty,

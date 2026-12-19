@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:async';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:dio/dio.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:payano_mobile/core/services/notification_service.dart';
 import 'package:payano_mobile/core/config/app_config.dart';
 
@@ -13,7 +15,7 @@ class FcmTokenService {
   FcmTokenService._internal();
 
   final _secureStorage = const FlutterSecureStorage();
-  final _notificationService = NotificationService();
+  final NotificationService _notificationService = NotificationService();
 
   // Store token locally
   Future<void> saveTokenLocally(String token) async {
@@ -54,7 +56,7 @@ class FcmTokenService {
 
       // Prepare the request
       final response = await dio.post(
-        '/api/fcm-token',
+        '/api/notifications/fcm-token',
         data: {
           'token': token,
           'userId': userId,
@@ -63,7 +65,7 @@ class FcmTokenService {
       );
 
       debugPrint('[FCM] Token sent to backend: ${response.statusCode}');
-      return response.status == 200 || response.status == 201;
+      return response.statusCode == 200 || response.statusCode == 201;
     } catch (e) {
       debugPrint('[FCM] Error sending token to backend: $e');
       return false;
@@ -84,12 +86,12 @@ class FcmTokenService {
       return;
     }
 
-    _notificationService._fcmToken = fcmToken;
-    _notificationService._userId = userId;
-    _notificationService._userRole = role;
+    _notificationService.fcmToken = fcmToken;
+    _notificationService.userId = userId;
+    _notificationService.userRole = role;
 
     // Save to Firestore
-    await _notificationService._saveTokenToFirestore(fcmToken, userId, role);
+    await _notificationService.saveTokenToFirestore(fcmToken, userId, role);
 
     // Save locally
     await saveTokenLocally(fcmToken);
@@ -125,7 +127,7 @@ class FcmTokenService {
 
     if (newToken != null) {
       // Update Firestore
-      await _notificationService._saveTokenToFirestore(newToken, userId, role);
+      await _notificationService.saveTokenToFirestore(newToken, userId, role);
 
       // Update local storage
       await saveTokenLocally(newToken);
@@ -157,10 +159,10 @@ class FcmTokenService {
       );
 
       // Remove from users/drivers collection
-      await fs.collection('users').doc(userId).update({
+      await fs.collection('payani').doc(userId).update({
         'fcmToken': FieldValue.delete(),
       });
-      await fs.collection('drivers').doc(userId).update({
+      await fs.collection('paakan').doc(userId).update({
         'fcmToken': FieldValue.delete(),
       });
 

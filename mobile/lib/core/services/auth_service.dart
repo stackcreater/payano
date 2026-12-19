@@ -89,8 +89,8 @@ class AuthService {
   Future<void> reloadUser(String uid, {UserRole? preferredRole}) async {
     try {
       final collections = preferredRole == UserRole.driver
-          ? ['drivers', 'users']
-          : ['users', 'drivers'];
+          ? ['paakan', 'payani']
+          : ['payani', 'paakan'];
       for (final col in collections) {
         final doc = await _firestore.collection(col).doc(uid).get();
         if (doc.exists && doc.data() != null) {
@@ -98,7 +98,7 @@ class AuthService {
           _currentUser = UserModel.fromMap({
             ...data,
             'uid': uid,
-            if (col == 'drivers') 'role': 'driver',
+            if (col == 'paakan') 'role': 'driver',
           });
           _authStateController.add(_currentUser);
           return;
@@ -266,7 +266,7 @@ class AuthService {
     // 2. Direct Cloud Firestore query (supports username, email, or mobile variants)
     const invalidMsg = 'Invalid username, email, mobile number, or password. Please try again.';
     try {
-      final collection = role == UserRole.driver ? 'drivers' : 'users';
+      final collection = role == UserRole.driver ? 'paakan' : 'payani';
       final cleanInput = username.trim();
       QueryDocumentSnapshot<Map<String, dynamic>>? matchedDoc;
 
@@ -409,7 +409,7 @@ class AuthService {
         fallbackUid;
 
     // 2. Duplicate check in Firestore (when backend was unreachable) + Guaranteed Persistence
-    final collection = role == UserRole.driver ? 'drivers' : 'users';
+    final collection = role == UserRole.driver ? 'paakan' : 'payani';
     if (backendUserData == null) {
       try {
         for (final variant in _phoneVariants(effectivePhone)) {
@@ -465,7 +465,7 @@ class AuthService {
           },
         };
         await _firestore
-            .collection('drivers')
+            .collection('paakan')
             .doc(effectiveUid)
             .set(driverData, SetOptions(merge: true))
             .timeout(const Duration(seconds: 5));
@@ -489,7 +489,7 @@ class AuthService {
           'updatedAt': now,
         };
         await _firestore
-            .collection('users')
+            .collection('payani')
             .doc(effectiveUid)
             .set(riderData, SetOptions(merge: true))
             .timeout(const Duration(seconds: 5));
@@ -544,7 +544,7 @@ class AuthService {
 
       final uid = authResult.user!.uid;
 
-      final collectionName = role == UserRole.driver ? 'drivers' : 'users';
+      final collectionName = role == UserRole.driver ? 'paakan' : 'payani';
       final query = await _firestore
           .collection(collectionName)
           .where('phone', isEqualTo: phone)
@@ -588,7 +588,7 @@ class AuthService {
               color: 'Black',
             ),
           );
-          await _firestore.collection('drivers').doc(uid).set(driver.toMap());
+          await _firestore.collection('paakan').doc(uid).set(driver.toMap());
 
           _currentUser = UserModel(
             uid: uid,
@@ -625,7 +625,7 @@ class AuthService {
               ),
             ],
           );
-          await _firestore.collection('users').doc(uid).set(_currentUser!.toMap());
+          await _firestore.collection('payani').doc(uid).set(_currentUser!.toMap());
         }
       }
 
@@ -678,7 +678,7 @@ class AuthService {
       }
 
       // Check for existing user by UID (direct doc lookup — no index needed)
-      final collectionName = role == UserRole.driver ? 'drivers' : 'users';
+      final collectionName = role == UserRole.driver ? 'paakan' : 'payani';
       final existingDoc = await _firestore.collection(collectionName).doc(uid).get();
 
       if (existingDoc.exists && existingDoc.data() != null) {
@@ -708,7 +708,7 @@ class AuthService {
               color: 'Black',
             ),
           );
-          await _firestore.collection('drivers').doc(uid).set(driver.toMap());
+          await _firestore.collection('paakan').doc(uid).set(driver.toMap());
 
           _currentUser = UserModel(
             uid: uid,
@@ -732,7 +732,7 @@ class AuthService {
             walletBalance: 250.0,
             savedLocations: [],
           );
-          await _firestore.collection('users').doc(uid).set(_currentUser!.toMap());
+          await _firestore.collection('payani').doc(uid).set(_currentUser!.toMap());
         }
       }
 
@@ -787,7 +787,7 @@ class AuthService {
     try {
       if (role == UserRole.driver) {
         await _firestore
-            .collection('drivers')
+            .collection('paakan')
             .doc(uid)
             .update(updateData)
             .timeout(const Duration(seconds: 3));
@@ -799,7 +799,7 @@ class AuthService {
           updateData['emergencyContacts'] = updatedContacts;
         }
         await _firestore
-            .collection('users')
+            .collection('payani')
             .doc(uid)
             .set(updateData, SetOptions(merge: true))
             .timeout(const Duration(seconds: 3));
@@ -835,7 +835,7 @@ class AuthService {
       emergencyContacts: _currentUser!.emergencyContacts,
     );
 
-    final collection = role == UserRole.driver ? 'drivers' : 'users';
+    final collection = role == UserRole.driver ? 'paakan' : 'payani';
     try {
       await _firestore.collection(collection).doc(uid).update({'profileImage': imagePathOrUrl});
     } catch (_) {}
@@ -880,7 +880,7 @@ class AuthService {
     } catch (_) {}
 
     try {
-      final collection = _currentUser!.role == UserRole.driver ? 'drivers' : 'users';
+      final collection = _currentUser!.role == UserRole.driver ? 'paakan' : 'payani';
       await _firestore.collection(collection).doc(uid).set({
         'studentVerificationStatus': status,
       }, SetOptions(merge: true)).timeout(const Duration(seconds: 3));
@@ -905,7 +905,7 @@ class AuthService {
       savedLocations: _currentUser!.savedLocations,
     );
 
-    final collectionName = newRole == UserRole.driver ? 'drivers' : 'users';
+    final collectionName = newRole == UserRole.driver ? 'paakan' : 'payani';
     final doc = await _firestore.collection(collectionName).doc(uid).get();
 
     if (!doc.exists) {
@@ -924,9 +924,9 @@ class AuthService {
             color: 'Black',
           ),
         );
-        await _firestore.collection('drivers').doc(uid).set(driver.toMap());
+        await _firestore.collection('paakan').doc(uid).set(driver.toMap());
       } else {
-        await _firestore.collection('users').doc(uid).set(_currentUser!.toMap());
+        await _firestore.collection('payani').doc(uid).set(_currentUser!.toMap());
       }
     }
 
@@ -1028,7 +1028,7 @@ class AuthService {
         }
       };
 
-      await _firestore.collection('drivers').doc(uid).set(driverData, SetOptions(merge: true));
+      await _firestore.collection('paakan').doc(uid).set(driverData, SetOptions(merge: true));
     } catch (e) {
       // Ignore if firestore offline
     }

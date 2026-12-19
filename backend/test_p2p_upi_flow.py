@@ -102,7 +102,7 @@ def test_ride_complete_and_confirm_payment_flow():
         "estimatedFare": 55.0,
         "status": "TRIP_STARTED"
     }
-    _MEM_DB.setdefault("drivers", {})["captain_200"] = {
+    _MEM_DB.setdefault("paakan", {})["captain_200"] = {
         "id": "captain_200",
         "name": "Captain Vikram",
         "upi_id": "vikram@axl",

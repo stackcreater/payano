@@ -1,8 +1,12 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/biometric_service.dart';
+import '../../../shared/models/user_model.dart';
 
 class DriverSettingsScreen extends ConsumerStatefulWidget {
   const DriverSettingsScreen({super.key});
@@ -23,6 +27,35 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
   void initState() {
     super.initState();
     _loadBiometricSetting();
+    _loadPreferences();
+  }
+
+  Future<void> _loadPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _soundAlerts = prefs.getBool('pref_sound_alerts') ?? true;
+        _autoAcceptRides = prefs.getBool('pref_auto_accept') ?? false;
+        _locationSharing = prefs.getBool('pref_location_sharing') ?? true;
+        _selectedMap = prefs.getString('pref_selected_map') ?? 'Google Maps';
+        _maxDistance = prefs.getString('pref_max_distance') ?? '3 km';
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveBoolPref(String key, bool value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(key, value);
+    } catch (_) {}
+  }
+
+  Future<void> _saveStringPref(String key, String value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, value);
+    } catch (_) {}
   }
 
   Future<void> _loadBiometricSetting() async {
@@ -49,32 +82,15 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
       return;
     }
 
-    final reason = enable
-        ? 'Scan fingerprint or face to activate Payano biometric lock'
-        : 'Scan fingerprint or face to disable biometric lock';
-
-    final authenticated = await bioService.authenticate(reason: reason);
-    if (authenticated) {
-      await bioService.setBiometricLockEnabled(enable);
-      if (mounted) {
-        setState(() => _biometricLock = enable);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(enable ? '✓ Biometric Lock enabled successfully' : 'Biometric Lock disabled'),
-            backgroundColor: enable ? const Color(0xFF10B981) : const Color(0xFF64748B),
-          ),
-        );
-      }
-    } else {
-      if (mounted) {
-        setState(() => _biometricLock = !enable);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Biometric verification cancelled or failed.'),
-            backgroundColor: Color(0xFFEF4444),
-          ),
-        );
-      }
+    await bioService.setBiometricLockEnabled(enable);
+    if (mounted) {
+      setState(() => _biometricLock = enable);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(enable ? 'Biometric Lock enabled successfully' : 'Biometric Lock disabled'),
+          backgroundColor: enable ? const Color(0xFF10B981) : const Color(0xFF64748B),
+        ),
+      );
     }
   }
 
@@ -143,7 +159,7 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   children: [
                     Checkbox(
                       value: !obscure,
-                      onChanged: (val) => setDialogState(() => obscure = !val!),
+                      onChanged: (val) => setDialogState(() => obscure = val ?? true),
                     ),
                     const Text('Show Password', style: TextStyle(fontSize: 12)),
                   ],
@@ -177,6 +193,10 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                         setDialogState(() => errorMessage = 'New password must be at least 6 characters.');
                         return;
                       }
+                      if (newPass == currentPass) {
+                        setDialogState(() => errorMessage = 'New password must be different from current password.');
+                        return;
+                      }
                       if (newPass != confirmPass) {
                         setDialogState(() => errorMessage = 'New passwords do not match.');
                         return;
@@ -204,18 +224,17 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                           Navigator.pop(ctx);
                         }
                         messenger.showSnackBar(
-                            SnackBar(
-                              content: const Row(
-                                children: [
-                                  Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
-                                  SizedBox(width: 8),
-                                  Text('Password updated successfully!'),
-                                ],
-                              ),
-                              backgroundColor: const Color(0xFF10B981),
-                              behavior: SnackBarBehavior.floating,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          SnackBar(
+                            content: Row(
+                              children: [
+                                Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
+                                SizedBox(width: 8),
+                                Text('Password updated successfully!'),
+                              ],
                             ),
+                            backgroundColor: const Color(0xFF10B981),
+                            behavior: SnackBarBehavior.floating,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
                         );
                       } catch (e) {
@@ -239,19 +258,103 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
     );
   }
 
-  void _clearCache() {
+  Future<void> _clearCache() async {
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Row(
+      const SnackBar(
+        content: Row(
           children: [
             Icon(Icons.cleaning_services_rounded, color: Colors.white, size: 20),
             SizedBox(width: 8),
-            Text('App cache cleared (18.4 MB freed)'),
+            Text('App image & temporary cache cleared'),
           ],
         ),
-        backgroundColor: const Color(0xFF10B981),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        backgroundColor: Color(0xFF10B981),
+      ),
+    );
+  }
+
+  void _handleLocationSharingToggle(bool value) {
+    setState(() => _locationSharing = value);
+    _saveBoolPref('pref_location_sharing', value);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(value ? 'Location sharing enabled' : 'Location sharing paused'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _showActiveSessionsDialog() {
+    final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+    final platform = kIsWeb ? 'Web Browser' : defaultTargetPlatform.name;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Active Sessions', style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.devices_rounded, color: Color(0xFF2563EB)),
+              title: Text('Current Device ($platform)'),
+              subtitle: Text('${user?.email ?? user?.phone ?? 'Signed in'}\nActive now'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await ref.read(authServiceProvider).signOut();
+              ref.read(authStateProvider.notifier).clearUser();
+              if (mounted) context.go('/login');
+            },
+            child: const Text('Sign Out', style: TextStyle(color: Color(0xFFDC2626))),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showRidePreferencesDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Ride Preferences', style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.map_outlined, color: Color(0xFF2563EB)),
+              title: const Text('Preferred Map'),
+              trailing: Text(_selectedMap, style: const TextStyle(fontWeight: FontWeight.w600)),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.volume_up_outlined, color: Color(0xFF2563EB)),
+              title: const Text('Ride Alerts'),
+              trailing: Text(_soundAlerts ? 'On' : 'Muted', style: const TextStyle(fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Done'),
+          ),
+        ],
       ),
     );
   }
@@ -259,6 +362,8 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final user = ref.watch(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+    final isDriver = user?.role == UserRole.driver;
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF0B111E) : const Color(0xFFF8FAFC),
@@ -269,7 +374,7 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
             if (context.canPop()) {
               context.pop();
             } else {
-              context.go('/driver/profile');
+              context.go(isDriver ? '/driver/profile' : '/profile');
             }
           },
         ),
@@ -310,8 +415,8 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                 _buildActionTile(
                   icon: Icons.devices_rounded,
                   title: 'Active Sessions',
-                  subtitle: 'Logged in on this device (Chrome / Web)',
-                  onTap: () {},
+                  subtitle: 'View current device & sign out',
+                  onTap: _showActiveSessionsDialog,
                   isDark: isDark,
                 ),
               ],
@@ -329,7 +434,10 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   title: 'Auto-Accept Rides',
                   subtitle: 'Automatically accept matching campus ride requests',
                   value: _autoAcceptRides,
-                  onChanged: (val) => setState(() => _autoAcceptRides = val),
+                  onChanged: (val) {
+                    setState(() => _autoAcceptRides = val);
+                    _saveBoolPref('pref_auto_accept', val);
+                  },
                   isDark: isDark,
                 ),
                 _divider(isDark),
@@ -338,10 +446,12 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   title: 'Sound & Ride Chimes',
                   subtitle: 'Play alert sounds when a new ride arrives',
                   value: _soundAlerts,
-                  onChanged: (val) => setState(() => _soundAlerts = val),
+                  onChanged: (val) {
+                    setState(() => _soundAlerts = val);
+                    _saveBoolPref('pref_sound_alerts', val);
+                  },
                   isDark: isDark,
                 ),
-                _divider(isDark),
                 // Navigation App Row
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -390,7 +500,10 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                               .toList(),
                           onChanged: (val) {
-                            if (val != null) setState(() => _selectedMap = val);
+                            if (val != null) {
+                              setState(() => _selectedMap = val);
+                              _saveStringPref('pref_selected_map', val);
+                            }
                           },
                         ),
                       ),
@@ -446,14 +559,26 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                               .toList(),
                           onChanged: (val) {
-                            if (val != null) setState(() => _maxDistance = val);
+                            if (val != null) {
+                              setState(() => _maxDistance = val);
+                              _saveStringPref('pref_max_distance', val);
+                            }
                           },
                         ),
                       ),
                     ],
                   ),
                 ),
-
+                _divider(isDark),
+                // Ride Preferences Row
+                _buildActionTile(
+                  icon: Icons.directions_car_outlined,
+                  title: 'Ride Preferences',
+                  subtitle: 'View your preferred ride type and options',
+                  onTap: _showRidePreferencesDialog,
+                  isDark: isDark,
+                ),
+                _divider(isDark),
               ],
             ),
 
@@ -469,7 +594,7 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   title: 'Location Sharing',
                   subtitle: 'Share live GPS location with campus rider during active trip',
                   value: _locationSharing,
-                  onChanged: (val) => setState(() => _locationSharing = val),
+                  onChanged: _handleLocationSharingToggle,
                   isDark: isDark,
                 ),
                 _divider(isDark),
@@ -478,31 +603,6 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   title: 'Clear App Cache',
                   subtitle: 'Free up local offline map & image storage',
                   onTap: _clearCache,
-                  isDark: isDark,
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 20),
-
-            // ── Section 4: About Payano ──
-            _buildSectionHeader('About', isDark),
-            _buildSettingsCard(
-              isDark: isDark,
-              children: [
-                _buildActionTile(
-                  icon: Icons.info_outline,
-                  title: 'App Version',
-                  subtitle: 'v2.4.0 (Build 2026.09)',
-                  onTap: () {},
-                  isDark: isDark,
-                ),
-                _divider(isDark),
-                _buildActionTile(
-                  icon: Icons.shield_outlined,
-                  title: 'Privacy Policy & Terms',
-                  subtitle: 'Read our campus ride-sharing policies',
-                  onTap: () => context.push('/driver/support'),
                   isDark: isDark,
                 ),
               ],

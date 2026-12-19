@@ -68,7 +68,7 @@ def test_register_upload_payani_and_paagan():
         assert resp3.status_code == 200, resp3.text
         body3 = resp3.json()
         assert body3["role"] == "paagan"
-        assert body3["collection"] == "drivers"
+        assert body3["collection"] == "paakan"
         key3 = body3["documents"][0]["key"]
         assert key3.startswith("paagan/drv_10/aadhaar_")
         assert key3.endswith(".png")

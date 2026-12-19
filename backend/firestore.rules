@@ -15,18 +15,24 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.token.role == 'admin';
     }
 
-    // Users Collection
-    match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated();
+    // Payani (Passenger) Collection
+    match /payani/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) || isAdmin();
       allow update: if isOwner(userId) || isAdmin();
+      match /fcm_tokens/{tokenId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
     }
 
-    // Drivers Collection
-    match /drivers/{driverId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated();
+    // Paakan (Driver) Collection
+    match /paakan/{driverId} {
+      allow read: if isOwner(driverId) || isAdmin();
+      allow create: if isOwner(driverId) || isAdmin();
       allow update: if isOwner(driverId) || isAdmin();
+      match /fcm_tokens/{tokenId} {
+        allow read, write: if isOwner(driverId) || isAdmin();
+      }
     }
 
     // Rides Collection
@@ -40,22 +46,11 @@ service cloud.firestore {
       );
     }
 
-    // Wallet Transactions
-    match /wallet_transactions/{txId} {
-      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
-      allow write: if isAdmin();
-    }
-
-    // Driver Applications Collection
-    match /driverApplications/{userId} {
-      allow read, create: if isOwner(userId) || isAdmin();
-      allow update: if (isOwner(userId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reviewedBy', 'reviewedAt'])) || isAdmin();
-    }
-
-    // Support Tickets
-    match /support_tickets/{ticketId} {
-      allow read, create: if isAuthenticated();
-      allow update: if isAdmin();
+    // Notifications Collection
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && (request.resource.data.userId == request.auth.uid || isAdmin());
+      allow update: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
     }
   }
 }

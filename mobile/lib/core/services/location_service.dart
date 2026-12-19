@@ -210,7 +210,7 @@ class LocationService {
     double radiusKm = 15.0,
   }) {
     return _firestore
-        .collection('drivers')
+        .collection('paakan')
         .where('isOnline', isEqualTo: true)
         .snapshots()
         .map((snapshot) {
@@ -250,7 +250,7 @@ class LocationService {
   }) async {
     try {
       final snap = await _firestore
-          .collection('drivers')
+          .collection('paakan')
           .where('isOnline', isEqualTo: true)
           .get()
           .timeout(const Duration(seconds: 4));

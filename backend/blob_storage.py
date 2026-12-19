@@ -103,8 +103,13 @@ def normalize_role(role: str) -> str:
 
 
 def firestore_collection_for_role(norm_role: str) -> str:
-    """Return primary Firestore collection ('users' for payani, 'drivers' for paakan)."""
-    return "users" if norm_role == "payani" else "drivers"
+    """Return primary Firestore collection ('payani' for riders, 'paakan' for drivers)."""
+    return "payani" if norm_role == "payani" else "paakan"
+
+
+def role_specific_collection(norm_role: str) -> str:
+    """Return dedicated role collection ('payani' for riders, 'paakan' for drivers)."""
+    return "payani" if norm_role == "payani" else "paakan"
 
 ALLOWED_CONTENT_TYPES: Dict[str, str] = {
     "image/jpeg": "jpg",
@@ -551,22 +556,22 @@ async def upload_profile_image(
     norm_role = meta["role"]
     safe_uid = meta["user_id"]
     primary_col = firestore_collection_for_role(norm_role)
+    role_col = role_specific_collection(norm_role)
     now_iso = datetime.now(timezone.utc).isoformat()
 
     signed_url = await blob_service.get_signed_view_url(meta["key"], expires_in_seconds=3600)
 
+    profile_payload = {
+        "uid": safe_uid,
+        "profileImage": signed_url,
+        "profileImageKey": meta["key"],
+        "profileImageUpdatedAt": now_iso,
+        "updatedAt": now_iso,
+    }
+
     try:
         from main import db_set
-        ok_primary = await db_set(
-            primary_col,
-            safe_uid,
-            {
-                "profileImageKey": meta["key"],
-                "profileImageUpdatedAt": now_iso,
-                "updatedAt": now_iso,
-            },
-            merge=True,
-        )
+        ok_primary = await db_set(primary_col, safe_uid, profile_payload, merge=True)
         if not ok_primary:
             raise RuntimeError(f"Firestore write returned False for {primary_col}/{safe_uid}")
     except Exception as e:
@@ -789,16 +794,12 @@ async def _handle_authenticated_upload(
         existing = await db_get(collection, uid) or {}
         existing_files = dict(existing.get("verificationFiles") or {})
         existing_files[doc_type] = doc_metadata
-        ok = await db_set(
-            collection,
-            uid,
-            {
-                "uid": uid,
-                "verificationFiles": existing_files,
-                "updatedAt": now_iso,
-            },
-            merge=True,
-        )
+        payload = {
+            "uid": uid,
+            "verificationFiles": existing_files,
+            "updatedAt": now_iso,
+        }
+        ok = await db_set(collection, uid, payload, merge=True)
         if not ok:
             raise RuntimeError(f"Firestore write failed for {collection}/{uid}")
     except Exception as e:
@@ -825,7 +826,7 @@ async def upload_passenger_document(
     auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
 ):
     doc_type = _normalize_doc_type(document_type, ALLOWED_PASSENGER_DOC_TYPES, "passenger")
-    return await _handle_authenticated_upload(auth_user, "passengers", "users", doc_type, file)
+    return await _handle_authenticated_upload(auth_user, "passengers", "payani", doc_type, file)
 
 
 @passenger_doc_router.post("/submit")
@@ -836,7 +837,7 @@ async def submit_passenger_documents(
     _rate_limit_check(f"submit:{uid}", max_calls=10, window_seconds=60)
 
     from main import db_get, db_set
-    user_doc = await db_get("users", uid) or {}
+    user_doc = await db_get("payani", uid) or {}
     current_status = _normalize_status_label(user_doc.get("studentVerificationStatus"))
     if current_status in ("PENDING", "APPROVED") and user_doc.get("submittedAt"):
         return {
@@ -885,7 +886,7 @@ async def submit_passenger_documents(
         "updatedAt": now_iso,
         "verificationFiles": updated_files,
     }
-    await db_set("users", uid, update_payload, merge=True)
+    await db_set("payani", uid, update_payload, merge=True)
 
     return {
         "status": "success",
@@ -902,7 +903,7 @@ async def get_passenger_documents_status(
 ):
     uid = sanitize_segment(auth_user["uid"], "user_id")
     from main import db_get
-    doc = await db_get("users", uid) or {}
+    doc = await db_get("payani", uid) or {}
     files = doc.get("verificationFiles") or {}
     return {
         "status": "success",
@@ -921,7 +922,7 @@ async def get_passenger_documents(
 ):
     uid = sanitize_segment(auth_user["uid"], "user_id")
     from main import db_get
-    doc = await db_get("users", uid) or {}
+    doc = await db_get("payani", uid) or {}
     return {
         "status": "success",
         "userId": uid,
@@ -936,7 +937,7 @@ async def upload_driver_document(
     auth_user: Dict[str, Any] = Depends(verify_authenticated_user),
 ):
     doc_type = _normalize_doc_type(document_type, ALLOWED_DRIVER_DOC_TYPES, "driver")
-    return await _handle_authenticated_upload(auth_user, "drivers", "drivers", doc_type, file)
+    return await _handle_authenticated_upload(auth_user, "drivers", "paakan", doc_type, file)
 
 
 @driver_doc_router.post("/submit")
@@ -948,7 +949,7 @@ async def submit_driver_documents(
     _rate_limit_check(f"submit:{uid}", max_calls=10, window_seconds=60)
 
     from main import db_get, db_set
-    driver_doc = await db_get("drivers", uid) or {}
+    driver_doc = await db_get("paakan", uid) or {}
     current_status = _normalize_status_label(driver_doc.get("verificationStatus"))
     if current_status in ("PENDING", "APPROVED") and driver_doc.get("submittedAt"):
         return {
@@ -991,7 +992,7 @@ async def submit_driver_documents(
     if req and req.upiId and req.upiId.strip():
         update_payload["upiId"] = req.upiId.strip()
         update_payload["upi_id"] = req.upiId.strip()
-    await db_set("drivers", uid, update_payload, merge=True)
+    await db_set("paakan", uid, update_payload, merge=True)
 
     return {
         "status": "success",
@@ -1008,7 +1009,7 @@ async def get_driver_documents_status(
 ):
     uid = sanitize_segment(auth_user["uid"], "user_id")
     from main import db_get
-    doc = await db_get("drivers", uid) or {}
+    doc = await db_get("paakan", uid) or {}
     return {
         "status": "success",
         "userId": uid,
@@ -1027,7 +1028,7 @@ async def get_driver_documents(
 ):
     uid = sanitize_segment(auth_user["uid"], "user_id")
     from main import db_get
-    doc = await db_get("drivers", uid) or {}
+    doc = await db_get("paakan", uid) or {}
     return {
         "status": "success",
         "userId": uid,
@@ -1063,3 +1064,28 @@ async def get_secure_signed_url(
         "signed_url": signed_url,
         "expires_in": expires_in,
     }
+
+
+@blob_router.post("/api/profile/image")
+@documents_router.post("/profile-image")
+async def upload_profile_image_v2(
+    role: Optional[str] = Form(None),
+    user_id: Optional[str] = Form(None),
+    file: UploadFile = File(...),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+):
+    """Authenticated or legacy profile image upload endpoint backed by Upstash Blob."""
+    resolved_uid = (user_id or "").strip()
+    resolved_role = (role or "payani").strip()
+    if credentials and credentials.credentials:
+        try:
+            auth_user = await verify_authenticated_user(credentials)
+            resolved_uid = auth_user["uid"]
+            if not role:
+                resolved_role = "paakan" if auth_user.get("role") == "driver" else "payani"
+        except HTTPException:
+            if not resolved_uid:
+                raise
+    if not resolved_uid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="user_id is required.")
+    return await upload_profile_image(role=resolved_role, user_id=resolved_uid, file=file)

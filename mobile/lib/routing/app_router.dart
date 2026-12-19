@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
-import '../shared/models/user_model.dart';
+import '../shared/models/user_model.dart' as userModel;
 import '../core/providers/auth_state_provider.dart';
 import '../features/auth/presentation/splash_screen.dart';
 import '../features/landing/presentation/landing_screen.dart';
@@ -82,7 +82,7 @@ class AppRouter {
         }
 
         // Admin bypasses document check
-        if (authState.role == UserRole.admin) {
+        if (authState.role == userModel.UserRole.admin) {
           if (location == '/admin') return null;
           return '/admin';
         }
@@ -95,7 +95,7 @@ class AppRouter {
 
         // Docs submitted — if they hit login/signup redirect to home
         if (isPublic && authState.isAuthenticated) {
-          return authState.role == UserRole.driver ? '/driver/home' : '/home';
+          return authState.role == userModel.UserRole.driver ? '/driver/home' : '/home';
         }
 
         return null; // allow navigation

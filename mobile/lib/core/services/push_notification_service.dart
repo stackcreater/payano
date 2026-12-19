@@ -38,11 +38,11 @@ class PushNotificationService {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid == null) return;
       final fs = FirebaseFirestore.instance;
-      final userDoc = await fs.collection('users').doc(uid).get();
+      final userDoc = await fs.collection('payani').doc(uid).get();
       if (userDoc.exists) {
-        await fs.collection('users').doc(uid).set({'fcmToken': token}, SetOptions(merge: true));
+        await fs.collection('payani').doc(uid).set({'fcmToken': token}, SetOptions(merge: true));
       } else {
-        await fs.collection('drivers').doc(uid).set({'fcmToken': token}, SetOptions(merge: true));
+        await fs.collection('paakan').doc(uid).set({'fcmToken': token}, SetOptions(merge: true));
       }
     } catch (_) {}
   }

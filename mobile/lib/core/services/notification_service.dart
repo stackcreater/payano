@@ -1,14 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../config/app_config.dart';
 
-import 'package:payano_mobile/core/config/theme.dart';
+/// Local notification plugin instance
+final FlutterLocalNotificationsPlugin _localNotificationsPlugin =
+    FlutterLocalNotificationsPlugin();
 
 /// Constants for notification types
 class NotificationType {
@@ -38,40 +39,6 @@ class NotificationRoutes {
   static const String rideDetails = '/ride-details';
   static const String driverProfile = '/driver-profile';
 }
-
-/// FCM Token model for sending to backend
-class FcmTokenModel {
-  final String token;
-  final String userId;
-  final String? role;
-
-  FcmTokenModel({
-    required this.token,
-    required this.userId,
-    this.role,
-  });
-
-  Map<String, dynamic> toMap() {
-    return {
-      'token': token,
-      'userId': userId,
-      'role': role,
-      'updatedAt': DateTime.now().toIso8601String(),
-    };
-  }
-
-  factory FcmTokenModel.fromMap(Map<String, dynamic> map) {
-    return FcmTokenModel(
-      token: map['token'] ?? '',
-      userId: map['userId'] ?? '',
-      role: map['role'] as String?,
-    );
-  }
-}
-
-/// Local notification plugin instance
-final FlutterLocalNotificationsPlugin _localNotificationsPlugin =
-    FlutterLocalNotificationsPlugin();
 
 /// Main Notification Service class
 class NotificationService {
@@ -119,7 +86,6 @@ class NotificationService {
       debugPrint('[FCM] NotificationService initialized successfully');
 
       if (context != null && !context.mounted) return;
-      // Could emit an initialized event here if needed
 
     } catch (e) {
       debugPrint('[FCM] Error initializing NotificationService: $e');
@@ -174,38 +140,42 @@ class NotificationService {
     }
   }
 
-  /// Save FCM token to Firestore
+  /// Save FCM token to Firestore (`payani`/`users` or `paakan`/`drivers`) and FastAPI backend
   Future<void> _saveTokenToFirestore(
       String token, String userId, String? role) async {
+    final normRole = (role ?? 'rider').toLowerCase();
+    final isDriver = normRole == 'driver' || normRole == 'paakan' || normRole == 'paagan';
+    final cols = isDriver ? ['paakan'] : ['payani'];
+
     try {
       final fs = FirebaseFirestore.instance;
-
-      // Check if user exists in users or drivers collection
-      final userDoc = await fs.collection('users').doc(userId).get();
-      final driverDoc = await fs.collection('drivers').doc(userId).get();
-
-      if (userDoc.exists) {
-        await fs.collection('users').doc(userId).update({
+      for (final col in cols) {
+        await fs.collection(col).doc(userId).set({
           'fcmToken': token,
           'updatedAt': FieldValue.serverTimestamp(),
-        });
-      } else if (driverDoc.exists) {
-        await fs.collection('drivers').doc(userId).update({
-          'fcmToken': token,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-      } else {
-        // Create minimal FCM token record
-        await fs.collection('fcm_tokens').add({
-          'token': token,
-          'userId': userId,
-          'role': role,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
+        }, SetOptions(merge: true));
       }
     } catch (e) {
       debugPrint('[FCM] Error saving FCM token to Firestore: $e');
     }
+
+    try {
+      await AppConfig.dio.post(
+        '/api/notifications/fcm-token',
+        data: {
+          'token': token,
+          'userId': userId,
+          'role': isDriver ? 'driver' : 'rider',
+        },
+      );
+    } catch (e) {
+      debugPrint('[FCM] Error syncing FCM token to FastAPI: $e');
+    }
+  }
+
+  /// Public wrapper for saving FCM token to Firestore
+  Future<void> saveTokenToFirestore(String token, String userId, String? role) async {
+    await _saveTokenToFirestore(token, userId, role);
   }
 
   /// Set up all Firebase Messaging handlers
@@ -217,10 +187,10 @@ class NotificationService {
     FirebaseMessaging.onMessageOpenedApp.listen(_handleBackgroundMessage);
 
     // Handle terminated/app kill state
-    FirebaseMessaging.getInitialMessage().then(_handleInitialMessage);
+    FirebaseMessaging.instance.getInitialMessage().then(_handleInitialMessage);
 
     // Handle token refresh
-    FirebaseMessaging.onTokenRefresh.listen(_onTokenRefresh);
+    FirebaseMessaging.instance.onTokenRefresh.listen(_onTokenRefresh);
   }
 
   /// Handle foreground notification
@@ -237,8 +207,8 @@ class NotificationService {
     _messageSubject.sink.add(message);
   }
 
-  /// Handle background notification (opened from terminated state)
-  Future<void> _handleInitialMessage(RemoteMessage? message) async {
+  /// Handle notification click when app is in background/terminated
+  void _handleInitialMessage(RemoteMessage? message) async {
     if (message != null) {
       debugPrint('[FCM] App opened from terminated state');
       debugPrint('[FCM]   ${message.notification?.title}');
@@ -263,11 +233,15 @@ class NotificationService {
     debugPrint('[FCM] Token refreshed: $newToken');
     _fcmToken = newToken;
     _tokenSubject.sink.add(newToken);
-    _saveTokenToFirestore(newToken, _userId!, _userRole);
+    final uid = _userId;
+    if (uid != null && uid.isNotEmpty) {
+      _saveTokenToFirestore(newToken, uid, _userRole);
+    }
   }
 
   /// Show local notification when app is in foreground
   Future<void> _showLocalNotification(RemoteMessage message) async {
+    if (kIsWeb) return;
     try {
       // Get platform-specific details
       final title = message.notification?.title ?? 'Notification';
@@ -275,7 +249,7 @@ class NotificationService {
       final sound = _determineSound(message);
 
       // Initialize Android platform channel
-      const androidPlatformChannelSpecifics = AndroidNotificationDetails(
+      final androidPlatformChannelSpecifics = AndroidNotificationDetails(
         'payano_notifications', // channel id
         'Payano Notifications', // channel name
         importance: Importance.high,
@@ -284,7 +258,7 @@ class NotificationService {
         enableVibration: true,
         playSound: true,
         sound: sound,
-        color: AppTheme.primary,
+        color: Color(0xFF66BB6A),
         icon: '@mipmap/ic_launcher',
       );
 
@@ -293,7 +267,7 @@ class NotificationService {
           DarwinNotificationDetails(presentSound: true);
 
       // Web platform channel
-      const LinuxPlatformChannelSpecifics =
+      final LinuxPlatformChannelSpecifics =
           LinuxNotificationDetails();
 
       final platformChannelSpecifics = NotificationDetails(
@@ -317,7 +291,8 @@ class NotificationService {
   /// Determine sound based on message
   AndroidNotificationSound? _determineSound(RemoteMessage message) {
     // You can customize sound per notification type
-    return AndroidNotification.sound;
+    // Return null to use the default sound specified in AndroidNotificationDetails
+    return null;
   }
 
   /// Parse notification data and extract relevant info
@@ -417,12 +392,15 @@ class NotificationService {
 
   /// Get FCM token
   String? get fcmToken => _fcmToken;
+  set fcmToken(String? token) => _fcmToken = token;
 
   /// Get current user ID
   String? get userId => _userId;
+  set userId(String? id) => _userId = id;
 
   /// Get current user role
   String? get userRole => _userRole;
+  set userRole(String? role) => _userRole = role;
 
   /// Check if service is initialized
   bool get isInitialized => _isInitialized;

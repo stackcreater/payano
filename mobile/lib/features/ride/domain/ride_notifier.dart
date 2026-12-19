@@ -188,7 +188,7 @@ class RideNotifier extends StateNotifier<RideState> {
       DriverModel? realDriver;
       try {
         final snap = await FirebaseFirestore.instance
-            .collection('drivers')
+            .collection('paakan')
             .where('isOnline', isEqualTo: true)
             .where('isAvailable', isEqualTo: true)
             .limit(5)
