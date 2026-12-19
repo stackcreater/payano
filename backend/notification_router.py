@@ -150,9 +150,9 @@ def _get_fcm_tokens_collection(role: str) -> str:
     return f'{_get_user_collection(role)}/fcm_tokens'
 
 
-def _get_user_fcm_token_ref(role: str, user_id: str) -> firestore.DocumentReference:
-    """Get a reference to a user's FCM token document."""
-    return db.collection(_get_user_collection(role)).document(user_id).collection('fcm_tokens')
+def _get_user_fcm_token_ref(role: str, user_id: str) -> firestore.CollectionReference:
+    """Get a reference to a user's FCM tokens subcollection."""
+    return _db.collection(_get_user_collection(role)).document(user_id).collection('fcm_tokens')
 
 
 # ─── FCM Token Management ──────────────────────────────────────────────────
@@ -171,8 +171,13 @@ async def save_fcm_token(token_data: Dict[str, str]) -> bool:
             return False
 
         # Store in the appropriate collection based on role
-        token_ref = _get_fcm_tokens_collection(role, user_id).document(token)
-        await token_ref.set({
+        token_ref = (
+            _db.collection(_get_user_collection(role))
+            .document(user_id)
+            .collection('fcm_tokens')
+            .document(token)
+        )
+        token_ref.set({
             'token': token,
             'createdAt': firestore.SERVER_TIMESTAMP,
             'updatedAt': firestore.SERVER_TIMESTAMP,
@@ -192,13 +197,18 @@ async def remove_fcm_token(token: str, user_id: str, role: str) -> bool:
     """
     try:
         # Remove from the user's FCM tokens subcollection
-        token_ref = _get_fcm_tokens_collection(role, user_id).document(token)
-        await token_ref.delete()
+        token_ref = (
+            _db.collection(_get_user_collection(role))
+            .document(user_id)
+            .collection('fcm_tokens')
+            .document(token)
+        )
+        token_ref.delete()
 
         # Also try to remove from the main user/driver document
         user_collection = _get_user_collection(role)
-        user_doc = db.collection(user_collection).document(user_id)
-        await user_doc.update({
+        user_doc = _db.collection(user_collection).document(user_id)
+        user_doc.update({
             'fcmToken': firestore.DELETE_FIELD,
         })
 
@@ -215,8 +225,12 @@ async def get_user_fcm_tokens(user_id: str, role: str) -> List[str]:
     Get all FCM tokens for a specific user.
     """
     try:
-        token_collection = _get_fcm_tokens_collection(role, user_id)
-        docs = await token_collection.stream()
+        token_collection = (
+            _db.collection(_get_user_collection(role))
+            .document(user_id)
+            .collection('fcm_tokens')
+        )
+        docs = token_collection.stream()
         tokens = []
         for doc in docs:
             data = doc.to_dict()
@@ -233,12 +247,16 @@ async def remove_all_user_tokens(user_id: str, role: str) -> bool:
     Remove all FCM tokens for a user.
     """
     try:
-        token_collection = _get_fcm_tokens_collection(role, user_id)
-        docs = await token_collection.stream()
-        batch = db.batch()
+        token_collection = (
+            _db.collection(_get_user_collection(role))
+            .document(user_id)
+            .collection('fcm_tokens')
+        )
+        docs = token_collection.stream()
+        batch = _db.batch()
         for doc in docs:
             batch.delete(doc.reference)
-        await batch.commit()
+        batch.commit()
         logger.info(f"All FCM tokens removed for user: {user_id}")
         return True
     except Exception as e:
@@ -503,7 +521,7 @@ async def send_driver_assigned_notification(
         type=NotificationType.driverAssigned,
         data_payload={
             'rideId': ride_id,
-            'driverName': driverName,
+            'driverName': driver_name,
         },
         role=role,
     )
