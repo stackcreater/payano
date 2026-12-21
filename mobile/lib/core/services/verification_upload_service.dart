@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import '../config/app_config.dart';
@@ -13,21 +15,47 @@ class VerificationUploadService {
       sendTimeout: const Duration(seconds: 30),
     ),
   );
+  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  late final Timer _tokenRefreshTimer;
 
+  VerificationUploadService() {
+    // Initialize token refresh timer: refresh Firebase ID token every 55 minutes
+    // (tokens are valid for 60 minutes, refresh with 5-min buffer)
+    _tokenRefreshTimer = Timer.periodic(const Duration(minutes: 55), (_) async {
+      try {
+        final fbUser = FirebaseAuth.instance.currentUser;
+        if (fbUser != null) {
+          await fbUser.getIdToken(true); // force refresh
+          debugPrint('[UploadService] Firebase ID token refreshed via timer');
+        }
+      } catch (e) {
+        debugPrint('[UploadService] Token refresh timer error: $e');
+      }
+    });
+  }
+
+  void dispose() {
+    _tokenRefreshTimer.cancel();
+  }
+
+  /// Get authenticated headers, automatically refreshing expired Firebase ID token.
   Future<Map<String, String>> _authHeaders() async {
     try {
       final fbUser = FirebaseAuth.instance.currentUser;
       if (fbUser != null) {
-        final idToken = await fbUser.getIdToken();
+        // Force refresh the ID token to ensure it's valid
+        final idToken = await fbUser.getIdToken(true);
         if (idToken != null && idToken.isNotEmpty) {
           return {'Authorization': 'Bearer $idToken'};
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[UploadService] Failed to get fresh IDToken: $e');
+    }
 
+    // Fallback to stored JWT token
     try {
-      const storage = FlutterSecureStorage();
-      final jwt = await storage.read(key: 'jwt_token');
+      final jwt = await _storage.read(key: 'jwt_token');
       if (jwt != null && jwt.isNotEmpty) {
         return {'Authorization': 'Bearer $jwt'};
       }
@@ -42,15 +70,15 @@ class VerificationUploadService {
       if (fbUid != null && fbUid.isNotEmpty) return fbUid;
     } catch (_) {}
     try {
-      const storage = FlutterSecureStorage();
-      final savedUid = await storage.read(key: 'user_uid');
+      final savedUid = await _storage.read(key: 'user_uid');
       if (savedUid != null && savedUid.isNotEmpty) return savedUid;
     } catch (_) {}
     return '';
   }
 
   /// Upload a single passenger document (`id_front` or `id_back`) to FastAPI -> Upstash Blob -> Firestore metadata.
-  /// Reports real upload progress (0.0..1.0) and retries once on transient network/timeout errors.
+  /// Reports real upload progress (0.0..1.0) and retries on transient network/timeout errors.
+  /// On 401, automatically refreshes the Firebase ID token and retries once.
   Future<Map<String, dynamic>> uploadPassengerDocument({
     required String documentType,
     required XFile file,
@@ -58,6 +86,8 @@ class VerificationUploadService {
   }) async {
     final Uint8List bytes = await file.readAsBytes();
     final filename = file.name.isNotEmpty ? file.name : '$documentType.jpg';
+
+    // Step 1: Try upload with fresh auth token (with 401 retry)
     try {
       return await _uploadWithRetry(
         url: '${AppConfig.apiBaseUrl}/api/passenger/documents/upload',
@@ -66,30 +96,37 @@ class VerificationUploadService {
           'file': MultipartFile.fromBytes(bytes, filename: filename),
         }),
         onProgress: onProgress,
+        retryOn401: true,
       );
     } catch (e) {
-      if (e.toString().contains('404')) {
+      // Step 2: If still failing after retry or 401/404, try legacy fallback endpoint
+      if (e.toString().contains('401') || e.toString().contains('404')) {
         final uid = await _currentUid();
         if (uid.isNotEmpty) {
-          final legacyRes = await _uploadWithRetry(
-            url: '${AppConfig.apiBaseUrl}/verifications/register-upload',
-            buildFormData: () => FormData.fromMap({
-              'role': 'payani',
-              'user_id': uid,
-              'doc_type': documentType,
-              'file': MultipartFile.fromBytes(bytes, filename: filename),
-            }),
-            onProgress: onProgress,
-          );
-          final docs = legacyRes['documents'] as List?;
-          if (docs != null && docs.isNotEmpty && docs.first is Map) {
-            return {
-              'status': 'success',
-              'documentId': docs.first['key']?.toString() ?? '',
-              'document': Map<String, dynamic>.from(docs.first as Map),
-            };
+          try {
+            final legacyRes = await _uploadWithRetry(
+              url: '${AppConfig.apiBaseUrl}/verifications/register-upload',
+              buildFormData: () => FormData.fromMap({
+                'role': 'payani',
+                'user_id': uid,
+                'doc_type': documentType,
+                'file': MultipartFile.fromBytes(bytes, filename: filename),
+              }),
+              onProgress: onProgress,
+              retryOn401: false,
+            );
+            final docs = legacyRes['documents'] as List?;
+            if (docs != null && docs.isNotEmpty && docs.first is Map) {
+              return {
+                'status': 'success',
+                'documentId': docs.first['key']?.toString() ?? '',
+                'document': Map<String, dynamic>.from(docs.first as Map),
+              };
+            }
+            return legacyRes;
+          } catch (legacyError) {
+            rethrow;
           }
-          return legacyRes;
         }
       }
       rethrow;
@@ -97,9 +134,10 @@ class VerificationUploadService {
   }
 
   /// Submit passenger documents after both `id_front` and `id_back` are confirmed in Upstash Blob.
+  /// On 401, automatically refreshes the Firebase ID token and retries.
   Future<Map<String, dynamic>> submitPassengerDocuments() async {
-    final headers = await _authHeaders();
     try {
+      final headers = await _authHeaders();
       final response = await _dio.post(
         '${AppConfig.apiBaseUrl}/api/passenger/documents/submit',
         options: Options(headers: headers),
@@ -109,6 +147,25 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        // Token expired - refresh and retry once
+        try {
+          final fbUser = FirebaseAuth.instance.currentUser;
+          if (fbUser != null) {
+            await fbUser.getIdToken(true);
+            final newHeaders = await _authHeaders();
+            final response = await _dio.post(
+              '${AppConfig.apiBaseUrl}/api/passenger/documents/submit',
+              options: Options(headers: newHeaders),
+            );
+            if (response.statusCode == 200 && response.data is Map) {
+              return Map<String, dynamic>.from(response.data as Map);
+            }
+          }
+        } catch (e) {
+          debugPrint('[UploadService] Token refresh on submit failed: $e');
+        }
+      }
       if (e.response?.statusCode == 404) {
         // Legacy backend already saved verificationStatus: pending on register-upload
         return {'status': 'success', 'verificationStatus': 'PENDING'};
@@ -118,9 +175,10 @@ class VerificationUploadService {
   }
 
   /// Fetch passenger document metadata & verification status from FastAPI/Firestore.
+  /// On 401, automatically refreshes the Firebase ID token and retries.
   Future<Map<String, dynamic>> getPassengerDocumentsStatus() async {
-    final headers = await _authHeaders();
     try {
+      final headers = await _authHeaders();
       final response = await _dio.get(
         '${AppConfig.apiBaseUrl}/api/passenger/documents/status',
         options: Options(headers: headers),
@@ -130,12 +188,32 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        // Token expired - refresh and retry once
+        try {
+          final fbUser = FirebaseAuth.instance.currentUser;
+          if (fbUser != null) {
+            await fbUser.getIdToken(true);
+            final newHeaders = await _authHeaders();
+            final response = await _dio.get(
+              '${AppConfig.apiBaseUrl}/api/passenger/documents/status',
+              options: Options(headers: newHeaders),
+            );
+            if (response.statusCode == 200 && response.data is Map) {
+              return Map<String, dynamic>.from(response.data as Map);
+            }
+          }
+        } catch (e) {
+          debugPrint('[UploadService] Token refresh on passenger status failed: $e');
+        }
+      }
       if (e.response?.statusCode == 404) {
         final uid = await _currentUid();
         if (uid.isNotEmpty) {
+          final authHeaders = await _authHeaders();
           final fallback = await _dio.get(
             '${AppConfig.apiBaseUrl}/verifications/status/payani/$uid',
-            options: Options(headers: headers),
+            options: Options(headers: authHeaders),
           );
           if (fallback.statusCode == 200 && fallback.data is Map) {
             final data = Map<String, dynamic>.from(fallback.data as Map);
@@ -150,6 +228,8 @@ class VerificationUploadService {
 
   /// Upload a single driver document (`photo`, `aadhaar`, `license`, `vehicle_rc`, `insurance`)
   /// to FastAPI -> Upstash Blob -> Firestore metadata.
+  /// Reports real upload progress (0.0..1.0) and retries on transient network/timeout errors.
+  /// On 401, automatically refreshes the Firebase ID token and retries once.
   Future<Map<String, dynamic>> uploadDriverDocument({
     required String documentType,
     required XFile file,
@@ -157,6 +237,8 @@ class VerificationUploadService {
   }) async {
     final Uint8List bytes = await file.readAsBytes();
     final filename = file.name.isNotEmpty ? file.name : '$documentType.jpg';
+
+    // Step 1: Try upload with fresh auth token (with 401 retry)
     try {
       return await _uploadWithRetry(
         url: '${AppConfig.apiBaseUrl}/api/driver/documents/upload',
@@ -165,30 +247,37 @@ class VerificationUploadService {
           'file': MultipartFile.fromBytes(bytes, filename: filename),
         }),
         onProgress: onProgress,
+        retryOn401: true,
       );
     } catch (e) {
-      if (e.toString().contains('404')) {
+      // Step 2: If still failing after retry or 401/404, try legacy fallback endpoint
+      if (e.toString().contains('401') || e.toString().contains('404')) {
         final uid = await _currentUid();
         if (uid.isNotEmpty) {
-          final legacyRes = await _uploadWithRetry(
-            url: '${AppConfig.apiBaseUrl}/verifications/register-upload',
-            buildFormData: () => FormData.fromMap({
-              'role': 'paakan',
-              'user_id': uid,
-              'doc_type': documentType,
-              'file': MultipartFile.fromBytes(bytes, filename: filename),
-            }),
-            onProgress: onProgress,
-          );
-          final docs = legacyRes['documents'] as List?;
-          if (docs != null && docs.isNotEmpty && docs.first is Map) {
-            return {
-              'status': 'success',
-              'documentId': docs.first['key']?.toString() ?? '',
-              'document': Map<String, dynamic>.from(docs.first as Map),
-            };
+          try {
+            final legacyRes = await _uploadWithRetry(
+              url: '${AppConfig.apiBaseUrl}/verifications/register-upload',
+              buildFormData: () => FormData.fromMap({
+                'role': 'paakan',
+                'user_id': uid,
+                'doc_type': documentType,
+                'file': MultipartFile.fromBytes(bytes, filename: filename),
+              }),
+              onProgress: onProgress,
+              retryOn401: false,
+            );
+            final docs = legacyRes['documents'] as List?;
+            if (docs != null && docs.isNotEmpty && docs.first is Map) {
+              return {
+                'status': 'success',
+                'documentId': docs.first['key']?.toString() ?? '',
+                'document': Map<String, dynamic>.from(docs.first as Map),
+              };
+            }
+            return legacyRes;
+          } catch (legacyError) {
+            rethrow;
           }
-          return legacyRes;
         }
       }
       rethrow;
@@ -196,11 +285,12 @@ class VerificationUploadService {
   }
 
   /// Submit driver documents after all required files are confirmed in Upstash Blob.
+  /// On 401, automatically refreshes the Firebase ID token and retries.
   Future<Map<String, dynamic>> submitDriverDocuments({
     String? upiId,
   }) async {
-    final headers = await _authHeaders();
     try {
+      final headers = await _authHeaders();
       final response = await _dio.post(
         '${AppConfig.apiBaseUrl}/api/driver/documents/submit',
         data: upiId != null && upiId.trim().isNotEmpty
@@ -213,6 +303,28 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        // Token expired - refresh and retry once
+        try {
+          final fbUser = FirebaseAuth.instance.currentUser;
+          if (fbUser != null) {
+            await fbUser.getIdToken(true);
+            final newHeaders = await _authHeaders();
+            final response = await _dio.post(
+              '${AppConfig.apiBaseUrl}/api/driver/documents/submit',
+              data: upiId != null && upiId.trim().isNotEmpty
+                  ? {'upiId': upiId.trim()}
+                  : null,
+              options: Options(headers: newHeaders),
+            );
+            if (response.statusCode == 200 && response.data is Map) {
+              return Map<String, dynamic>.from(response.data as Map);
+            }
+          }
+        } catch (e) {
+          debugPrint('[UploadService] Token refresh on driver submit failed: $e');
+        }
+      }
       if (e.response?.statusCode == 404) {
         return {'status': 'success', 'verificationStatus': 'PENDING'};
       }
@@ -221,9 +333,10 @@ class VerificationUploadService {
   }
 
   /// Fetch driver document metadata & verification status from FastAPI/Firestore.
+  /// On 401, automatically refreshes the Firebase ID token and retries.
   Future<Map<String, dynamic>> getDriverDocumentsStatus() async {
-    final headers = await _authHeaders();
     try {
+      final headers = await _authHeaders();
       final response = await _dio.get(
         '${AppConfig.apiBaseUrl}/api/driver/documents/status',
         options: Options(headers: headers),
@@ -233,12 +346,32 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        // Token expired - refresh and retry once
+        try {
+          final fbUser = FirebaseAuth.instance.currentUser;
+          if (fbUser != null) {
+            await fbUser.getIdToken(true);
+            final newHeaders = await _authHeaders();
+            final response = await _dio.get(
+              '${AppConfig.apiBaseUrl}/api/driver/documents/status',
+              options: Options(headers: newHeaders),
+            );
+            if (response.statusCode == 200 && response.data is Map) {
+              return Map<String, dynamic>.from(response.data as Map);
+            }
+          }
+        } catch (e) {
+          debugPrint('[UploadService] Token refresh on driver status failed: $e');
+        }
+      }
       if (e.response?.statusCode == 404) {
         final uid = await _currentUid();
         if (uid.isNotEmpty) {
+          final authHeaders = await _authHeaders();
           final fallback = await _dio.get(
             '${AppConfig.apiBaseUrl}/verifications/status/paakan/$uid',
-            options: Options(headers: headers),
+            options: Options(headers: authHeaders),
           );
           if (fallback.statusCode == 200 && fallback.data is Map) {
             final data = Map<String, dynamic>.from(fallback.data as Map);
@@ -252,9 +385,10 @@ class VerificationUploadService {
   }
 
   /// Fetch a short-lived signed read URL for an uploaded document via FastAPI.
+  /// On 401, automatically refreshes the Firebase ID token and retries.
   Future<String> getSignedDocumentUrl(String key) async {
-    final headers = await _authHeaders();
     try {
+      final headers = await _authHeaders();
       final response = await _dio.get(
         '${AppConfig.apiBaseUrl}/api/documents/signed-url',
         queryParameters: {'key': key, 'expires_in': 600},
@@ -264,11 +398,31 @@ class VerificationUploadService {
       if (url != null && url.isNotEmpty) return url;
       throw Exception('Signed URL missing in server response');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        // Token expired - refresh and retry once
+        try {
+          final fbUser = FirebaseAuth.instance.currentUser;
+          if (fbUser != null) {
+            await fbUser.getIdToken(true);
+            final newHeaders = await _authHeaders();
+            final response = await _dio.get(
+              '${AppConfig.apiBaseUrl}/api/documents/signed-url',
+              queryParameters: {'key': key, 'expires_in': 600},
+              options: Options(headers: newHeaders),
+            );
+            final url = (response.data is Map) ? response.data['signed_url']?.toString() : null;
+            if (url != null && url.isNotEmpty) return url;
+          }
+        } catch (e) {
+          debugPrint('[UploadService] Token refresh on signed URL failed: $e');
+        }
+      }
       if (e.response?.statusCode == 404) {
+        final authHeaders = await _authHeaders();
         final fallback = await _dio.get(
           '${AppConfig.apiBaseUrl}/verifications/signed-url',
           queryParameters: {'key': key, 'expires_in': 600},
-          options: Options(headers: headers),
+          options: Options(headers: authHeaders),
         );
         final url = (fallback.data is Map) ? fallback.data['signed_url']?.toString() : null;
         if (url != null && url.isNotEmpty) return url;
@@ -315,17 +469,25 @@ class VerificationUploadService {
           'file': MultipartFile.fromBytes(bytes, filename: safeName),
         });
 
+    // Step 1: Try upload with fresh auth token (with 401 retry)
     try {
       return await _uploadWithRetry(
         url: '${AppConfig.apiBaseUrl}/api/documents/profile-image',
         buildFormData: buildData,
+        retryOn401: true,
       );
     } catch (e) {
-      if (e.toString().contains('404')) {
-        return await _uploadWithRetry(
-          url: '${AppConfig.apiBaseUrl}/verifications/profile-image',
-          buildFormData: buildData,
-        );
+      // Step 2: If failing with 401/404, try legacy fallback endpoint
+      if (e.toString().contains('401') || e.toString().contains('404')) {
+        try {
+          return await _uploadWithRetry(
+            url: '${AppConfig.apiBaseUrl}/verifications/profile-image',
+            buildFormData: buildData,
+            retryOn401: false,
+          );
+        } catch (legacyError) {
+          rethrow;
+        }
       }
       rethrow;
     }
@@ -335,6 +497,7 @@ class VerificationUploadService {
     required String url,
     required FormData Function() buildFormData,
     void Function(double progress)? onProgress,
+    bool retryOn401 = true,
   }) async {
     final headers = await _authHeaders();
 
@@ -356,17 +519,90 @@ class VerificationUploadService {
         onProgress?.call(1.0);
         return Map<String, dynamic>.from(response.data as Map);
       }
-      throw Exception('Unexpected server response (${response.statusCode})');
+      // Return the response status code so the caller can decide on retry
+      return <String, dynamic>{
+        'statusCode': response.statusCode,
+        'data': response.data,
+      };
     }
 
     try {
-      return await attempt();
+      final result = await attempt();
+      if (result['statusCode'] as int == 200) {
+        return result['data'] as Map<String, dynamic>;
+      }
+
+      // If 401 and retryOn401 is enabled, refresh token and retry once
+      if (retryOn401 && (result['statusCode'] as int) == 401) {
+        debugPrint('[UploadService] Received 401, refreshing token and retrying...');
+        try {
+          final fbUser = FirebaseAuth.instance.currentUser;
+          if (fbUser != null) {
+            await fbUser.getIdToken(true); // force refresh
+            // Get new headers after refresh
+            final newHeaders = await _authHeaders();
+            // Retry the request with new headers
+            final response = await _dio.post(
+              url,
+              data: buildFormData(),
+              options: Options(
+                contentType: 'multipart/form-data',
+                headers: newHeaders,
+              ),
+              onSendProgress: (sent, total) {
+                if (onProgress != null && total > 0) {
+                  onProgress((sent / total).clamp(0.0, 1.0));
+                }
+              },
+            );
+            if (response.statusCode == 200 && response.data is Map) {
+              onProgress?.call(1.0);
+              return Map<String, dynamic>.from(response.data as Map);
+            }
+          }
+        } catch (e) {
+          debugPrint('[UploadService] Token refresh failed: $e');
+        }
+      }
+
+      throw Exception('Unexpected server response (${result['statusCode']})');
     } on DioException catch (e) {
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.receiveTimeout ||
           e.type == DioExceptionType.connectionError) {
         try {
-          return await attempt();
+          final result = await attempt();
+          if (result['statusCode'] as int == 200) {
+            return result['data'] as Map<String, dynamic>;
+          }
+          if (retryOn401 && (result['statusCode'] as int) == 401) {
+            try {
+              final fbUser = FirebaseAuth.instance.currentUser;
+              if (fbUser != null) {
+                await fbUser.getIdToken(true);
+                final newHeaders = await _authHeaders();
+                final response = await _dio.post(
+                  url,
+                  data: buildFormData(),
+                  options: Options(
+                    contentType: 'multipart/form-data',
+                    headers: newHeaders,
+                  ),
+                  onSendProgress: (sent, total) {
+                    if (onProgress != null && total > 0) {
+                      onProgress((sent / total).clamp(0.0, 1.0));
+                    }
+                  },
+                );
+                if (response.statusCode == 200 && response.data is Map) {
+                  onProgress?.call(1.0);
+                  return Map<String, dynamic>.from(response.data as Map);
+                }
+              }
+            } catch (e) {
+              debugPrint('[UploadService] Token refresh on retry failed: $e');
+            }
+          }
         } on DioException catch (retryErr) {
           throw Exception(_parseDioError(retryErr));
         }
