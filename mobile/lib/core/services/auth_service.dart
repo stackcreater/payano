@@ -16,10 +16,6 @@ import '../config/app_config.dart';
 final authServiceProvider = Provider<AuthService>((ref) => AuthService());
 
 class AuthService {
-  final Dio _dio = Dio(BaseOptions(
-    connectTimeout: const Duration(seconds: 5),
-    receiveTimeout: const Duration(seconds: 5),
-  ));
   UserModel? _currentUser;
   final StreamController<UserModel?> _authStateController = StreamController<UserModel?>.broadcast();
   final FirebaseAuth _auth = FirebaseAuth.instance;
@@ -989,19 +985,9 @@ class AuthService {
       // Direct REST server fallback or offline mode handling
     }
 
-    // 2. Direct Firestore fallback write to driver_registrations collection and drivers collection
+    // 2. Direct Firestore fallback write to paakan collection only
     try {
       final now = DateTime.now().toIso8601String();
-      final fullRegPayload = {
-        'id': 'reg_${DateTime.now().millisecondsSinceEpoch}',
-        ...regData,
-        'status': 'PENDING_VERIFICATION',
-        'submittedAt': now,
-        'updatedAt': now,
-      };
-
-      await _firestore.collection('driver_registrations').doc(uid).set(fullRegPayload, SetOptions(merge: true));
-
       final driverData = {
         'id': 'drv_$uid',
         'userId': uid,
@@ -1022,9 +1008,11 @@ class AuthService {
           'ownership': ownership,
           'helmetType': 'Standard ISI Helmet',
         },
+        'documents': regData['documents'],
         'registration': {
           'status': 'PENDING_VERIFICATION',
           'submittedAt': now,
+          'updatedAt': now,
         }
       };
 

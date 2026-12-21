@@ -39,8 +39,6 @@ class _StudentVerificationScreenState
   final VerificationUploadService _uploadService = VerificationUploadService();
   AppUploadedFile? _frontFile;
   AppUploadedFile? _backFile;
-  String? _frontStorageKey;
-  String? _backStorageKey;
   String _detectedStudentId = 'STU-2024-8842';
 
   @override
@@ -545,24 +543,20 @@ class _StudentVerificationScreenState
           throw Exception('User not signed in.');
         }
 
-        final res = await _uploadService.uploadPassengerDocument(
+        await _uploadService.uploadPassengerDocument(
           documentType: isFront ? 'id_front' : 'id_back',
           file: XFile.fromData(file.bytes!, name: file.name),
         );
-        final docMeta = res['document'] as Map?;
-        final uploadedKey = docMeta?['key']?.toString();
 
         final cleanBase = file.name.split('.').first.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
         setState(() {
           if (isFront) {
             _frontFile = file;
-            _frontStorageKey = uploadedKey;
             if (cleanBase.length >= 4) {
               _detectedStudentId = 'STU-${cleanBase.substring(0, cleanBase.length > 8 ? 8 : cleanBase.length)}';
             }
           } else {
             _backFile = file;
-            _backStorageKey = uploadedKey;
           }
           _currentStep = isFront ? 2 : 4;
         });

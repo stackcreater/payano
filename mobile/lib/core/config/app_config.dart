@@ -88,7 +88,7 @@ class AppConfig {
 
   /// Dio client for API requests
   static Dio get dio => _dio ??= _initDio();
-  static Dio _dio = Dio();
+  static Dio? _dio;
 
   static Dio _initDio() {
     final baseUrl = apiBaseUrl;
