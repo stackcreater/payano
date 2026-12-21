@@ -36,6 +36,19 @@ class VerificationUploadService {
     return {};
   }
 
+  Future<String> _currentUid() async {
+    try {
+      final fbUid = FirebaseAuth.instance.currentUser?.uid;
+      if (fbUid != null && fbUid.isNotEmpty) return fbUid;
+    } catch (_) {}
+    try {
+      const storage = FlutterSecureStorage();
+      final savedUid = await storage.read(key: 'user_uid');
+      if (savedUid != null && savedUid.isNotEmpty) return savedUid;
+    } catch (_) {}
+    return '';
+  }
+
   /// Upload a single passenger document (`id_front` or `id_back`) to FastAPI -> Upstash Blob -> Firestore metadata.
   /// Reports real upload progress (0.0..1.0) and retries once on transient network/timeout errors.
   Future<Map<String, dynamic>> uploadPassengerDocument({
@@ -45,14 +58,42 @@ class VerificationUploadService {
   }) async {
     final Uint8List bytes = await file.readAsBytes();
     final filename = file.name.isNotEmpty ? file.name : '$documentType.jpg';
-    return _uploadWithRetry(
-      url: '${AppConfig.apiBaseUrl}/api/passenger/documents/upload',
-      buildFormData: () => FormData.fromMap({
-        'document_type': documentType,
-        'file': MultipartFile.fromBytes(bytes, filename: filename),
-      }),
-      onProgress: onProgress,
-    );
+    try {
+      return await _uploadWithRetry(
+        url: '${AppConfig.apiBaseUrl}/api/passenger/documents/upload',
+        buildFormData: () => FormData.fromMap({
+          'document_type': documentType,
+          'file': MultipartFile.fromBytes(bytes, filename: filename),
+        }),
+        onProgress: onProgress,
+      );
+    } catch (e) {
+      if (e.toString().contains('404')) {
+        final uid = await _currentUid();
+        if (uid.isNotEmpty) {
+          final legacyRes = await _uploadWithRetry(
+            url: '${AppConfig.apiBaseUrl}/verifications/register-upload',
+            buildFormData: () => FormData.fromMap({
+              'role': 'payani',
+              'user_id': uid,
+              'doc_type': documentType,
+              'file': MultipartFile.fromBytes(bytes, filename: filename),
+            }),
+            onProgress: onProgress,
+          );
+          final docs = legacyRes['documents'] as List?;
+          if (docs != null && docs.isNotEmpty && docs.first is Map) {
+            return {
+              'status': 'success',
+              'documentId': docs.first['key']?.toString() ?? '',
+              'document': Map<String, dynamic>.from(docs.first as Map),
+            };
+          }
+          return legacyRes;
+        }
+      }
+      rethrow;
+    }
   }
 
   /// Submit passenger documents after both `id_front` and `id_back` are confirmed in Upstash Blob.
@@ -68,6 +109,10 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        // Legacy backend already saved verificationStatus: pending on register-upload
+        return {'status': 'success', 'verificationStatus': 'PENDING'};
+      }
       throw Exception(_parseDioError(e));
     }
   }
@@ -85,6 +130,20 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        final uid = await _currentUid();
+        if (uid.isNotEmpty) {
+          final fallback = await _dio.get(
+            '${AppConfig.apiBaseUrl}/verifications/status/payani/$uid',
+            options: Options(headers: headers),
+          );
+          if (fallback.statusCode == 200 && fallback.data is Map) {
+            final data = Map<String, dynamic>.from(fallback.data as Map);
+            data['documents'] = data['verificationFiles'] ?? {};
+            return data;
+          }
+        }
+      }
       throw Exception(_parseDioError(e));
     }
   }
@@ -98,14 +157,42 @@ class VerificationUploadService {
   }) async {
     final Uint8List bytes = await file.readAsBytes();
     final filename = file.name.isNotEmpty ? file.name : '$documentType.jpg';
-    return _uploadWithRetry(
-      url: '${AppConfig.apiBaseUrl}/api/driver/documents/upload',
-      buildFormData: () => FormData.fromMap({
-        'document_type': documentType,
-        'file': MultipartFile.fromBytes(bytes, filename: filename),
-      }),
-      onProgress: onProgress,
-    );
+    try {
+      return await _uploadWithRetry(
+        url: '${AppConfig.apiBaseUrl}/api/driver/documents/upload',
+        buildFormData: () => FormData.fromMap({
+          'document_type': documentType,
+          'file': MultipartFile.fromBytes(bytes, filename: filename),
+        }),
+        onProgress: onProgress,
+      );
+    } catch (e) {
+      if (e.toString().contains('404')) {
+        final uid = await _currentUid();
+        if (uid.isNotEmpty) {
+          final legacyRes = await _uploadWithRetry(
+            url: '${AppConfig.apiBaseUrl}/verifications/register-upload',
+            buildFormData: () => FormData.fromMap({
+              'role': 'paakan',
+              'user_id': uid,
+              'doc_type': documentType,
+              'file': MultipartFile.fromBytes(bytes, filename: filename),
+            }),
+            onProgress: onProgress,
+          );
+          final docs = legacyRes['documents'] as List?;
+          if (docs != null && docs.isNotEmpty && docs.first is Map) {
+            return {
+              'status': 'success',
+              'documentId': docs.first['key']?.toString() ?? '',
+              'document': Map<String, dynamic>.from(docs.first as Map),
+            };
+          }
+          return legacyRes;
+        }
+      }
+      rethrow;
+    }
   }
 
   /// Submit driver documents after all required files are confirmed in Upstash Blob.
@@ -126,6 +213,9 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        return {'status': 'success', 'verificationStatus': 'PENDING'};
+      }
       throw Exception(_parseDioError(e));
     }
   }
@@ -143,6 +233,20 @@ class VerificationUploadService {
       }
       throw Exception('Unexpected server response (${response.statusCode})');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        final uid = await _currentUid();
+        if (uid.isNotEmpty) {
+          final fallback = await _dio.get(
+            '${AppConfig.apiBaseUrl}/verifications/status/paakan/$uid',
+            options: Options(headers: headers),
+          );
+          if (fallback.statusCode == 200 && fallback.data is Map) {
+            final data = Map<String, dynamic>.from(fallback.data as Map);
+            data['documents'] = data['verificationFiles'] ?? {};
+            return data;
+          }
+        }
+      }
       throw Exception(_parseDioError(e));
     }
   }
@@ -160,6 +264,15 @@ class VerificationUploadService {
       if (url != null && url.isNotEmpty) return url;
       throw Exception('Signed URL missing in server response');
     } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        final fallback = await _dio.get(
+          '${AppConfig.apiBaseUrl}/verifications/signed-url',
+          queryParameters: {'key': key, 'expires_in': 600},
+          options: Options(headers: headers),
+        );
+        final url = (fallback.data is Map) ? fallback.data['signed_url']?.toString() : null;
+        if (url != null && url.isNotEmpty) return url;
+      }
       throw Exception(_parseDioError(e));
     }
   }
