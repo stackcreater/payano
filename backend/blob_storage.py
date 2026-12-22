@@ -49,9 +49,14 @@ async def verify_authenticated_user(
     if not credentials or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token missing.",
+            detail="Authentication token missing. Please log in again.",
         )
     token = credentials.credentials.strip()
+    if token.startswith("payano_jwt_"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session was created offline without a server token. Please log out and log in again.",
+        )
 
     # 1. Try Payano FastAPI JWT
     try:
@@ -85,7 +90,7 @@ async def verify_authenticated_user(
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or expired authentication token.",
+        detail="Invalid or expired authentication token. Please log out and log in again.",
     )
 
 

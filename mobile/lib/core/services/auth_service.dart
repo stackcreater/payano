@@ -215,8 +215,8 @@ class AuthService {
     // 1. Try Backend REST API
     try {
       final dio = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 10),
-        receiveTimeout: const Duration(seconds: 10),
+        connectTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(seconds: 30),
       ));
       final response = await dio.post(
         '${AppConfig.apiBaseUrl}/auth/login',
@@ -316,7 +316,10 @@ class AuthService {
         }
 
         const storage = FlutterSecureStorage();
-        await storage.write(key: 'jwt_token', value: 'payano_jwt_${DateTime.now().millisecondsSinceEpoch}');
+        final existingJwt = await storage.read(key: 'jwt_token');
+        if (existingJwt != null && existingJwt.startsWith('payano_jwt_')) {
+          await storage.delete(key: 'jwt_token');
+        }
         await storage.write(key: 'user_uid', value: uid);
         await storage.write(key: 'user_role', value: role == UserRole.driver ? 'driver' : 'rider');
 
@@ -363,11 +366,11 @@ class AuthService {
     Map<String, dynamic>? backendUserData;
     String? token;
 
-    // 1. Attempt Backend REST API with 3-second timeout
+    // 1. Attempt Backend REST API (30s timeout for Render cold starts)
     try {
       final dio = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 3),
-        receiveTimeout: const Duration(seconds: 3),
+        connectTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(seconds: 30),
       ));
       final response = await dio.post(
         '${AppConfig.apiBaseUrl}/auth/signup',
@@ -494,11 +497,17 @@ class AuthService {
       // Offline fallback: data is queued by Firestore offline persistence
     }
 
-    // 3. Save local JWT session token + uid + role
-    final effectiveToken = token ?? 'payano_jwt_${DateTime.now().millisecondsSinceEpoch}';
+    // 3. Save real backend JWT session token (never store fake placeholder tokens) + uid + role
     try {
       const storage = FlutterSecureStorage();
-      await storage.write(key: 'jwt_token', value: effectiveToken);
+      if (token != null && token.isNotEmpty) {
+        await storage.write(key: 'jwt_token', value: token);
+      } else {
+        final existingJwt = await storage.read(key: 'jwt_token');
+        if (existingJwt != null && existingJwt.startsWith('payano_jwt_')) {
+          await storage.delete(key: 'jwt_token');
+        }
+      }
       await storage.write(key: 'user_uid', value: effectiveUid);
       await storage.write(key: 'user_role', value: role == UserRole.driver ? 'driver' : 'rider');
     } catch (_) {}
