@@ -288,9 +288,14 @@ class _DocumentVerificationScreenState
               },
             );
 
-      final docMeta = (res['document'] is Map)
+      // Safely extract document metadata from response without overwriting the Blob storage key
+      final Map<String, dynamic> docMeta = (res['document'] is Map)
           ? Map<String, dynamic>.from(res['document'] as Map)
-          : <String, dynamic>{'key': res['documentId']};
+          : <String, dynamic>{};
+      final existingKey = docMeta['key']?.toString() ?? '';
+      if (existingKey.isEmpty && res['documentId'] != null) {
+        docMeta['key'] = res['documentId'].toString();
+      }
 
       if (!mounted) return;
       setState(() {
