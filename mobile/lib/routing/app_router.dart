@@ -93,9 +93,17 @@ class AppRouter {
           return '/verify-documents';
         }
 
-        // Docs submitted — if they hit login/signup redirect to home
+        // Docs submitted — if they hit login/signup redirect to role homepage
         if (isPublic && authState.isAuthenticated) {
           return authState.role == userModel.UserRole.driver ? '/driver/home' : '/home';
+        }
+
+        // Strict role isolation: never let driver land on rider /home or vice versa
+        if (authState.role == userModel.UserRole.driver && location == '/home') {
+          return '/driver/home';
+        }
+        if (authState.role == userModel.UserRole.rider && location == '/driver/home') {
+          return '/home';
         }
 
         return null; // allow navigation

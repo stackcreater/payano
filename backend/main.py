@@ -2360,6 +2360,42 @@ async def admin_reject_user(
     }
 
 
+@app.post("/admin/{collection}/{uid}/pending")
+async def admin_mark_pending(
+    collection: str,
+    uid: str,
+    credentials: dict = Depends(verify_admin_token),
+):
+    """Mark a user or driver verification status back to pending."""
+    if credentials.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Admin authorization required")
+
+    norm_collection = collection.lower()
+    if norm_collection not in ('users', 'drivers', 'payani', 'paakan'):
+        raise HTTPException(status_code=400, detail="Invalid collection")
+
+    target_collection = 'paakan' if norm_collection in ('drivers', 'paakan') else 'payani'
+    doc = await db_get(target_collection, uid)
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"{norm_collection.capitalize()} not found")
+
+    now = datetime.now(timezone.utc).isoformat()
+    await db_update(target_collection, uid, {
+        'verificationStatus': 'pending',
+        'studentVerificationStatus': 'pending',
+        'rejectionReason': '',
+        'verificationUpdatedAt': now,
+        'updatedAt': now,
+    })
+
+    return {
+        "status": "success",
+        "message": f"{norm_collection.capitalize()} marked as pending",
+        "uid": uid,
+        "collection": target_collection,
+    }
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # REDIS MANAGEMENT & MONITORING ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════

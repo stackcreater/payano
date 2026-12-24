@@ -210,3 +210,46 @@ def test_driver_document_upload_and_submit():
         assert rstatus.status_code == 200
         assert rstatus.json()["upiId"] == "captain55@okaxis"
         assert rstatus.json()["verificationStatus"] == "PENDING"
+
+
+def test_admin_portal_endpoints_and_authorization():
+    _MEM_DB.setdefault("paakan", {})["drv_admin_test"] = {
+        "uid": "drv_admin_test",
+        "name": "Ravi Captain",
+        "phone": "+919876543210",
+        "verificationStatus": "pending",
+    }
+    _MEM_DB.setdefault("payani", {})["pax_admin_test"] = {
+        "uid": "pax_admin_test",
+        "name": "Anu Rider",
+        "phone": "+919876543211",
+        "studentVerificationStatus": "pending",
+    }
+
+    # Non-admin user must be denied (403)
+    r_forbidden = client.get("/admin/paakan/list", headers=_auth_header("pax_1", "rider"))
+    assert r_forbidden.status_code == 403
+
+    # Admin JWT succeeds
+    admin_hdr = _auth_header("admin_001", "admin")
+    r_list_drv = client.get("/admin/paakan/list", headers=admin_hdr)
+    assert r_list_drv.status_code == 200
+    assert any(i["uid"] == "drv_admin_test" for i in r_list_drv.json()["items"])
+
+    r_list_pax = client.get("/admin/payani/list", headers=admin_hdr)
+    assert r_list_pax.status_code == 200
+    assert any(i["uid"] == "pax_admin_test" for i in r_list_pax.json()["items"])
+
+    r_app = client.post("/admin/paakan/drv_admin_test/approve", headers=admin_hdr)
+    assert r_app.status_code == 200
+
+    r_rej = client.post(
+        "/admin/paakan/drv_admin_test/reject",
+        headers=admin_hdr,
+        json={"rejectionReason": "Blurry RC"},
+    )
+    assert r_rej.status_code == 200
+    assert r_rej.json()["rejectionReason"] == "Blurry RC"
+
+    r_pend = client.post("/admin/paakan/drv_admin_test/pending", headers=admin_hdr)
+    assert r_pend.status_code == 200

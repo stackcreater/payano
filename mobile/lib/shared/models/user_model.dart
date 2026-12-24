@@ -214,46 +214,62 @@ class UserModel {
   factory UserModel.fromMap(Map<String, dynamic> map) {
     DocStatus ds(String? v) =>
         DocStatus.values.firstWhere((e) => e.name == v, orElse: () => DocStatus.notUploaded);
+
+    UserRole parseRole(dynamic rawRole) {
+      final r = (rawRole ?? '').toString().trim().toLowerCase();
+      if (r == 'admin') return UserRole.admin;
+      if (r == 'driver' || r == 'paakan' || r == 'pagan' || r == 'paagan' || r == 'captain') {
+        return UserRole.driver;
+      }
+      return UserRole.rider;
+    }
+
+    DateTime? parseDate(dynamic raw) {
+      if (raw == null) return null;
+      if (raw is DateTime) return raw;
+      if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+      if (raw is String) return DateTime.tryParse(raw);
+      try {
+        // Supports Firestore Timestamp without importing cloud_firestore
+        return (raw as dynamic).toDate() as DateTime?;
+      } catch (_) {
+        return null;
+      }
+    }
+
     return UserModel(
-      uid: map['uid'] ?? map['userId'] ?? '',
-      username: map['username'] ?? '',
-      phone: map['phone'] ?? '',
-      name: map['name'] ?? '',
-      email: map['email'] ?? '',
-      profileImage: map['profileImage'] ?? '',
-      role: UserRole.values.firstWhere(
-        (e) => e.name == map['role'],
-        orElse: () => UserRole.rider,
-      ),
+      uid: (map['uid'] ?? map['userId'] ?? '').toString(),
+      username: (map['username'] ?? '').toString(),
+      phone: (map['phone'] ?? '').toString(),
+      name: (map['name'] ?? '').toString(),
+      email: (map['email'] ?? '').toString(),
+      profileImage: (map['profileImage'] ?? '').toString(),
+      role: parseRole(map['role']),
       rating: (map['rating'] as num?)?.toDouble() ?? 5.0,
       walletBalance: (map['walletBalance'] ?? map['todayEarnings'] as num?)?.toDouble() ?? 0.0,
       savedLocations: (map['savedLocations'] as List<dynamic>?)
               ?.map((x) => SavedLocation.fromMap(Map<String, dynamic>.from(x)))
               .toList() ??
           [],
-      verificationStatus: map['verificationStatus'] ?? 'not_submitted',
-      studentVerificationStatus: map['studentVerificationStatus'] ?? 'not_submitted',
-      rejectionReason: map['rejectionReason'] ?? '',
-      verificationUpdatedAt: map['verificationUpdatedAt'] != null
-          ? DateTime.tryParse(map['verificationUpdatedAt'].toString())
-          : null,
-      aadhaarStatus: ds(map['aadhaarStatus']),
-      licenseStatus: ds(map['licenseStatus']),
-      vehicleRcStatus: ds(map['vehicleRcStatus']),
-      photoStatus: ds(map['photoStatus']),
-      studentIdStatus: ds(map['studentIdStatus']),
-      profileSetupCompleted: map['profileSetupCompleted'] ?? false,
-      gender: map['gender'] ?? '',
-      dob: map['dob'] ?? '',
+      verificationStatus: (map['verificationStatus'] ?? 'not_submitted').toString(),
+      studentVerificationStatus: (map['studentVerificationStatus'] ?? 'not_submitted').toString(),
+      rejectionReason: (map['rejectionReason'] ?? '').toString(),
+      verificationUpdatedAt: parseDate(map['verificationUpdatedAt']),
+      aadhaarStatus: ds(map['aadhaarStatus']?.toString()),
+      licenseStatus: ds(map['licenseStatus']?.toString()),
+      vehicleRcStatus: ds(map['vehicleRcStatus']?.toString()),
+      photoStatus: ds(map['photoStatus']?.toString()),
+      studentIdStatus: ds(map['studentIdStatus']?.toString()),
+      profileSetupCompleted: map['profileSetupCompleted'] == true,
+      gender: (map['gender'] ?? '').toString(),
+      dob: (map['dob'] ?? '').toString(),
       emergencyContacts: (map['emergencyContacts'] as List<dynamic>?)
               ?.map((x) => x.toString())
               .toList() ??
           [],
-      upiId: map['upiId'] ?? '',
-      upiVerified: map['upiVerified'] ?? false,
-      createdAt: map['createdAt'] != null
-          ? DateTime.tryParse(map['createdAt']) ?? DateTime.now()
-          : DateTime.now(),
+      upiId: (map['upiId'] ?? '').toString(),
+      upiVerified: map['upiVerified'] == true,
+      createdAt: parseDate(map['createdAt']) ?? DateTime.now(),
     );
   }
 

@@ -192,6 +192,30 @@ class AuthService {
 
     if (isAdminUser && isAdminPass) {
       if (role == UserRole.driver) {
+        // Authenticate admin against FastAPI to obtain a real Admin JWT token
+        try {
+          final dio = Dio(BaseOptions(
+            connectTimeout: const Duration(seconds: 30),
+            receiveTimeout: const Duration(seconds: 30),
+          ));
+          final resp = await dio.post(
+            '${AppConfig.apiBaseUrl}/auth/login',
+            data: {
+              'username': username,
+              'password': password,
+              'role': 'driver',
+            },
+          );
+          if (resp.statusCode == 200 && resp.data is Map && resp.data['token'] != null) {
+            const storage = FlutterSecureStorage();
+            await storage.write(key: 'jwt_token', value: resp.data['token'].toString());
+            await storage.write(key: 'user_uid', value: 'admin_001');
+            await storage.write(key: 'user_role', value: 'admin');
+          }
+        } catch (e) {
+          debugPrint('[AuthService] Admin backend login warning: $e');
+        }
+
         _currentUser = UserModel(
           uid: 'admin_001',
           username: 'admin',

@@ -368,14 +368,21 @@ class _DocumentVerificationScreenState
       ref.read(authServiceProvider).updateLocalUser(updatedUser);
       ref.read(authStateProvider.notifier).updateProfile(updatedUser);
 
+      final targetRoute = updatedUser.role == UserRole.driver ? '/driver/home' : '/home';
+      debugPrint(
+        '[DocVerify] Submit OK uid=${updatedUser.uid} role=${updatedUser.role.name} '
+        'verificationStatus=${updatedUser.verificationStatus} -> $targetRoute',
+      );
+
       if (!mounted) return;
+      setState(() => _isSubmitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Documents submitted successfully for verification!'),
           backgroundColor: Color(0xFF10B981),
         ),
       );
-      context.go(_isDriver ? '/driver/home' : '/home');
+      context.go(targetRoute);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -557,6 +564,9 @@ class _DocumentVerificationScreenState
   }
 
   Widget _buildError() {
+    final isAuthError = _error!.contains('401') ||
+        _error!.toLowerCase().contains('token') ||
+        _error!.toLowerCase().contains('log in again');
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(12),
@@ -565,14 +575,39 @@ class _DocumentVerificationScreenState
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: const Color(0xFFFCA5A5)),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 18),
-          const SizedBox(width: 8),
-          Expanded(
-              child: Text(_error!,
-                  style: const TextStyle(
-                      color: Color(0xFFDC2626), fontSize: 13))),
+          Row(
+            children: [
+              const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _error!,
+                  style: const TextStyle(color: Color(0xFFDC2626), fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+          if (isAuthError) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () async {
+                  await ref.read(authServiceProvider).signOut();
+                  ref.read(authStateProvider.notifier).clearUser();
+                  if (mounted) context.go('/login');
+                },
+                icon: const Icon(Icons.login, size: 16, color: Color(0xFFDC2626)),
+                label: const Text(
+                  'Log in again',
+                  style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
