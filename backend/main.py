@@ -2144,6 +2144,118 @@ def verify_admin_token(credentials: Optional[HTTPAuthorizationCredentials] = Dep
     raise HTTPException(status_code=403, detail="Admin authorization required")
 
 
+@app.get("/api/admin/drivers")
+async def api_admin_list_drivers(
+    status: str = "all",
+    search: str = "",
+    page: int = 1,
+    limit: int = 50,
+    credentials: dict = Depends(verify_admin_token),
+):
+    """Return registered Paakan (Driver) records with search, status filter, and pagination."""
+    if credentials.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Admin authorization required")
+
+    items: list[dict] = []
+    if db is not None:
+        try:
+            for doc in db.collection('paakan').stream():
+                raw = doc.to_dict() or {}
+                safe = {k: v for k, v in raw.items() if k not in ('password', 'passwordHash', '_id')}
+                safe['uid'] = safe.get('uid') or doc.id
+                items.append(safe)
+        except Exception as e:
+            print(f"Firestore admin drivers error: {e}")
+
+    if not items:
+        for doc_id, raw in _MEM_DB.get('paakan', {}).items():
+            safe = {k: v for k, v in raw.items() if k not in ('password', 'passwordHash', '_id')}
+            safe['uid'] = safe.get('uid') or doc_id
+            items.append(safe)
+
+    norm_filter = status.strip().lower()
+    q = search.strip().lower()
+    filtered: list[dict] = []
+    for d in items:
+        raw_st = str(d.get('verificationStatus') or d.get('studentVerificationStatus') or 'not_submitted').lower()
+        norm_st = 'verified' if raw_st in ('approved', 'verified') else ('pending' if raw_st in ('pending', 'submitted', 'pending_verification') else raw_st)
+        if norm_filter not in ('', 'all'):
+            target = 'verified' if norm_filter == 'approved' else norm_filter
+            if norm_st != target:
+                continue
+        if q:
+            hay = f"{d.get('name', '')} {d.get('email', '')} {d.get('phone', '')} {d.get('uid', '')}".lower()
+            if q not in hay:
+                continue
+        filtered.append(d)
+
+    start = max(0, (max(1, page) - 1) * max(1, limit))
+    paged = filtered[start:start + max(1, limit)]
+    return {
+        "success": True,
+        "total": len(filtered),
+        "page": max(1, page),
+        "limit": max(1, limit),
+        "drivers": paged,
+    }
+
+
+@app.get("/api/admin/passengers")
+async def api_admin_list_passengers(
+    status: str = "all",
+    search: str = "",
+    page: int = 1,
+    limit: int = 50,
+    credentials: dict = Depends(verify_admin_token),
+):
+    """Return registered Payani (Passenger) records with search, status filter, and pagination."""
+    if credentials.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Admin authorization required")
+
+    items: list[dict] = []
+    if db is not None:
+        try:
+            for doc in db.collection('payani').stream():
+                raw = doc.to_dict() or {}
+                safe = {k: v for k, v in raw.items() if k not in ('password', 'passwordHash', '_id')}
+                safe['uid'] = safe.get('uid') or doc.id
+                items.append(safe)
+        except Exception as e:
+            print(f"Firestore admin passengers error: {e}")
+
+    if not items:
+        for doc_id, raw in _MEM_DB.get('payani', {}).items():
+            safe = {k: v for k, v in raw.items() if k not in ('password', 'passwordHash', '_id')}
+            safe['uid'] = safe.get('uid') or doc_id
+            items.append(safe)
+
+    norm_filter = status.strip().lower()
+    q = search.strip().lower()
+    filtered: list[dict] = []
+    for d in items:
+        raw_st = str(d.get('studentVerificationStatus') or d.get('verificationStatus') or 'not_submitted').lower()
+        norm_st = 'verified' if raw_st in ('approved', 'verified') else ('pending' if raw_st in ('pending', 'submitted', 'pending_verification') else raw_st)
+        if norm_filter not in ('', 'all'):
+            target = 'verified' if norm_filter == 'approved' else norm_filter
+            if norm_st != target:
+                continue
+        if q:
+            hay = f"{d.get('name', '')} {d.get('email', '')} {d.get('phone', '')} {d.get('uid', '')}".lower()
+            if q not in hay:
+                continue
+        filtered.append(d)
+
+    start = max(0, (max(1, page) - 1) * max(1, limit))
+    paged = filtered[start:start + max(1, limit)]
+    return {
+        "success": True,
+        "total": len(filtered),
+        "page": max(1, page),
+        "limit": max(1, limit),
+        "passengers": paged,
+    }
+
+
 @app.get("/admin/{collection}/list")
 async def admin_list_collection(
     collection: str,

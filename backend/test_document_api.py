@@ -240,6 +240,16 @@ def test_admin_portal_endpoints_and_authorization():
     assert r_list_pax.status_code == 200
     assert any(i["uid"] == "pax_admin_test" for i in r_list_pax.json()["items"])
 
+    r_api_drv = client.get("/api/admin/drivers", headers=admin_hdr)
+    assert r_api_drv.status_code == 200
+    assert r_api_drv.json()["success"] is True
+    assert any(i["uid"] == "drv_admin_test" for i in r_api_drv.json()["drivers"])
+
+    r_api_pax = client.get("/api/admin/passengers", headers=admin_hdr)
+    assert r_api_pax.status_code == 200
+    assert r_api_pax.json()["success"] is True
+    assert any(i["uid"] == "pax_admin_test" for i in r_api_pax.json()["passengers"])
+
     r_app = client.post("/admin/paakan/drv_admin_test/approve", headers=admin_hdr)
     assert r_app.status_code == 200
 

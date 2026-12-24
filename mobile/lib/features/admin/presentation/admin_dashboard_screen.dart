@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,21 +32,28 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   bool _isLoading = true;
   String? _errorMessage;
   List<Map<String, dynamic>> _items = [];
-  int _totalDrivers = 0;
-  int _totalPassengers = 0;
+  int? _totalDrivers;
+  int? _totalPassengers;
   String _selectedStatus = 'all';
   String _searchQuery = '';
   int _pageSize = 20;
   final _searchCtrl = TextEditingController();
+  Timer? _liveRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     Future.microtask(_loadAll);
+    _liveRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && !_isLoading) {
+        _loadAll(silent: true);
+      }
+    });
   }
 
   @override
   void dispose() {
+    _liveRefreshTimer?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -58,21 +66,24 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
     return {};
   }
 
-  Future<void> _loadAll() async {
-    await Future.wait([_loadItems(), _loadOtherCollectionCount()]);
+  Future<void> _loadAll({bool silent = false}) async {
+    await Future.wait([
+      _loadItems(silent: silent),
+      _loadOtherCollectionCount(),
+    ]);
   }
 
   Future<void> _loadOtherCollectionCount() async {
     try {
       final headers = await _adminHeaders();
       if (headers.isEmpty) return;
-      final other = _showDrivers ? 'payani' : 'paakan';
+      final endpoint = _showDrivers ? '/api/admin/passengers' : '/api/admin/drivers';
       final resp = await _dio.get(
-        '${AppConfig.apiBaseUrl}/admin/$other/list',
+        '${AppConfig.apiBaseUrl}$endpoint',
         options: Options(headers: headers),
       );
       if (resp.statusCode == 200 && resp.data is Map && mounted) {
-        final cnt = (resp.data['count'] as num?)?.toInt() ?? 0;
+        final cnt = (resp.data['total'] as num?)?.toInt() ?? 0;
         setState(() {
           if (_showDrivers) {
             _totalPassengers = cnt;
@@ -84,50 +95,73 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
     } catch (_) {}
   }
 
-  Future<void> _loadItems() async {
+  Future<void> _loadItems({bool silent = false}) async {
     if (!mounted) return;
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     final collection = _showDrivers ? 'paakan' : 'payani';
+    final primaryEndpoint = _showDrivers ? '/api/admin/drivers' : '/api/admin/passengers';
+    final listKey = _showDrivers ? 'drivers' : 'passengers';
     try {
       final headers = await _adminHeaders();
       if (headers.isEmpty) {
         throw Exception('Admin session token missing. Please log out and sign in again.');
       }
-      final resp = await _dio.get(
-        '${AppConfig.apiBaseUrl}/admin/$collection/list',
-        options: Options(headers: headers),
-      );
-      if (resp.statusCode == 200 && resp.data is Map && resp.data['items'] is List) {
-        final rawList = (resp.data['items'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        if (!mounted) return;
-        setState(() {
-          _items = rawList;
-          if (_showDrivers) {
-            _totalDrivers = rawList.length;
-          } else {
-            _totalPassengers = rawList.length;
-          }
-          _pageSize = 20;
-          _isLoading = false;
-        });
-      } else {
-        throw Exception('Unexpected server response (${resp.statusCode}).');
+      Response<dynamic> resp;
+      try {
+        resp = await _dio.get(
+          '${AppConfig.apiBaseUrl}$primaryEndpoint',
+          options: Options(headers: headers),
+        );
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 404) {
+          resp = await _dio.get(
+            '${AppConfig.apiBaseUrl}/admin/$collection/list',
+            options: Options(headers: headers),
+          );
+        } else {
+          rethrow;
+        }
       }
+
+      if (resp.statusCode == 200 && resp.data is Map) {
+        final rawItems = resp.data[listKey] ?? resp.data['items'];
+        if (rawItems is List) {
+          final rawList = rawItems
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          if (!mounted) return;
+          setState(() {
+            _items = rawList;
+            _errorMessage = null;
+            if (_showDrivers) {
+              _totalDrivers = rawList.length;
+            } else {
+              _totalPassengers = rawList.length;
+            }
+            _isLoading = false;
+          });
+          return;
+        }
+      }
+      throw Exception('Unexpected server response (${resp.statusCode}).');
     } on DioException catch (e) {
+      final code = e.response?.statusCode;
       final detail = (e.response?.data is Map) ? e.response?.data['detail'] : null;
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = detail != null
-            ? 'HTTP ${e.response?.statusCode}: $detail'
-            : 'Failed to load $collection list: ${e.message}';
+        _errorMessage = code == 404
+            ? 'HTTP 404: Admin list endpoint not deployed on ${AppConfig.apiBaseUrl} yet. Please deploy the latest backend to Render.'
+            : (detail != null
+                ? 'HTTP $code: $detail'
+                : 'Connection error: Failed to load $collection list (${e.message}).');
       });
     } catch (e) {
       if (!mounted) return;
@@ -458,9 +492,10 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
     }
 
     final collection = _showDrivers ? 'paakan' : 'payani';
-    final pendingCount = _items.where((d) => _normStatus(d) == 'pending').length;
-    final approvedCount = _items.where((d) => _normStatus(d) == 'verified').length;
-    final rejectedCount = _items.where((d) => _normStatus(d) == 'rejected').length;
+    final hasError = _errorMessage != null;
+    final pendingCount = hasError ? null : _items.where((d) => _normStatus(d) == 'pending').length;
+    final approvedCount = hasError ? null : _items.where((d) => _normStatus(d) == 'verified').length;
+    final rejectedCount = hasError ? null : _items.where((d) => _normStatus(d) == 'rejected').length;
 
     final filtered = _items.where((d) {
       final norm = _normStatus(d);
@@ -505,15 +540,15 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
             child: Row(
               children: [
-                _statChip('Drivers', '$_totalDrivers', const Color(0xFF2563EB)),
+                _statChip('Drivers', _totalDrivers?.toString() ?? '-', const Color(0xFF2563EB)),
                 const SizedBox(width: 6),
-                _statChip('Payani', '$_totalPassengers', const Color(0xFF7C3AED)),
+                _statChip('Payani', _totalPassengers?.toString() ?? '-', const Color(0xFF7C3AED)),
                 const SizedBox(width: 6),
-                _statChip('Pending', '$pendingCount', Colors.orange),
+                _statChip('Pending', pendingCount?.toString() ?? '-', Colors.orange),
                 const SizedBox(width: 6),
-                _statChip('Approved', '$approvedCount', Colors.green),
+                _statChip('Approved', approvedCount?.toString() ?? '-', Colors.green),
                 const SizedBox(width: 6),
-                _statChip('Rejected', '$rejectedCount', Colors.red),
+                _statChip('Rejected', rejectedCount?.toString() ?? '-', Colors.red),
               ],
             ),
           ),
@@ -617,7 +652,13 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                       )
                     : visible.isEmpty
                         ? Center(
-                            child: Text('No $collection records found (${_items.length} total).'),
+                            child: Text(
+                              _items.isEmpty
+                                  ? (_showDrivers
+                                      ? 'No registered drivers yet'
+                                      : 'No registered passengers yet')
+                                  : 'No matching records found.',
+                            ),
                           )
                         : RefreshIndicator(
                             onRefresh: _loadAll,
