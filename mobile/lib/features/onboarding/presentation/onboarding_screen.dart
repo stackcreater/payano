@@ -204,21 +204,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                   ),
                   const SizedBox(height: 28),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      TextButton(
-                        onPressed: () => context.go('/login'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.grey.shade600,
-                        ),
-                        child: const Text(
-                          'Skip',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
                       SizedBox(
                         height: 52,
                         width: 140,
@@ -276,83 +263,88 @@ class _SlideContent extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final circleSize = (constraints.maxWidth * 0.72).clamp(100.0, constraints.maxHeight * 0.45);
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 8),
-              RichText(
-                text: TextSpan(
-                  style: const TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87,
-                    height: 1.25,
-                    letterSpacing: -0.5,
-                  ),
-                  children: [
-                    TextSpan(text: slide.titleStart),
-                    TextSpan(
-                      text: slide.titleAccent,
-                      style: const TextStyle(color: Color(0xFF2563EB)),
-                    ),
-                    TextSpan(text: slide.titleEnd),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                slide.description,
-                style: TextStyle(
-                  fontSize: 14,
-                  height: 1.6,
-                  color: Colors.grey.shade600,
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-              const Spacer(),
-              Center(
-                child: AnimatedBuilder(
-                  animation: floatAnimation,
-                  builder: (context, child) => Transform.translate(
-                    offset: Offset(0, floatAnimation.value),
-                    child: child,
-                  ),
-                  child: Container(
-                    width: circleSize,
-                    height: circleSize,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFE8EFF8),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Stack(
-                      alignment: Alignment.center,
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(height: 8),
+                  RichText(
+                    text: TextSpan(
+                      style: const TextStyle(
+                        fontSize: 30,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.black87,
+                        height: 1.25,
+                        letterSpacing: -0.5,
+                      ),
                       children: [
-                        Icon(
-                          slide.illustrationIcon,
-                          size: circleSize * 0.45,
-                          color: const Color(0xFF2563EB),
+                        TextSpan(text: slide.titleStart),
+                        TextSpan(
+                          text: slide.titleAccent,
+                          style: const TextStyle(color: Color(0xFF2563EB)),
                         ),
-                        if (slide.badge1 != null)
-                          Positioned(
-                            top: circleSize * 0.15,
-                            right: circleSize * 0.12,
-                            child: _BadgeIcon(icon: slide.badge1!),
-                          ),
-                        if (slide.badge2 != null)
-                          Positioned(
-                            bottom: circleSize * 0.15,
-                            left: circleSize * 0.12,
-                            child: _BadgeIcon(icon: slide.badge2!),
-                          ),
+                        TextSpan(text: slide.titleEnd),
                       ],
                     ),
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  Text(
+                    slide.description,
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.6,
+                      color: Colors.grey.shade600,
+                      fontWeight: FontWeight.w400,
+                    ),
+                  ),
+                  const Spacer(),
+                  Center(
+                    child: AnimatedBuilder(
+                      animation: floatAnimation,
+                      builder: (context, child) => Transform.translate(
+                        offset: Offset(0, floatAnimation.value),
+                        child: child,
+                      ),
+                      child: Container(
+                        width: circleSize,
+                        height: circleSize,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFE8EFF8),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Icon(
+                              slide.illustrationIcon,
+                              size: circleSize * 0.45,
+                              color: const Color(0xFF2563EB),
+                            ),
+                            if (slide.badge1 != null)
+                              Positioned(
+                                top: circleSize * 0.15,
+                                right: circleSize * 0.12,
+                                child: _BadgeIcon(icon: slide.badge1!),
+                              ),
+                            if (slide.badge2 != null)
+                              Positioned(
+                                bottom: circleSize * 0.15,
+                                left: circleSize * 0.12,
+                                child: _BadgeIcon(icon: slide.badge2!),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                ],
               ),
-              const Spacer(),
-            ],
+            ),
           ),
         );
       },
