@@ -10,6 +10,14 @@
 	<string>Payano needs camera access to capture verification documents and profile photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Payano needs photo library access to upload verification documents.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>upi</string>
+		<string>tez</string>
+		<string>gpay</string>
+		<string>phonepe</string>
+		<string>paytmmp</string>
+	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
