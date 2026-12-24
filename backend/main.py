@@ -2144,6 +2144,46 @@ def verify_admin_token(credentials: Optional[HTTPAuthorizationCredentials] = Dep
     raise HTTPException(status_code=403, detail="Admin authorization required")
 
 
+@app.get("/admin/{collection}/list")
+async def admin_list_collection(
+    collection: str,
+    credentials: dict = Depends(verify_admin_token),
+):
+    """List all records in payani or paakan via Firebase Admin SDK (strips sensitive fields)."""
+    if credentials.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Admin authorization required")
+
+    norm_collection = collection.lower()
+    if norm_collection not in ('users', 'drivers', 'payani', 'paakan'):
+        raise HTTPException(status_code=400, detail="Invalid collection. Must be 'payani' or 'paakan'.")
+
+    target_collection = 'paakan' if norm_collection in ('drivers', 'paakan') else 'payani'
+    items: list[dict] = []
+
+    if db is not None:
+        try:
+            for doc in db.collection(target_collection).stream():
+                raw = doc.to_dict() or {}
+                safe = {k: v for k, v in raw.items() if k not in ('password', 'passwordHash', '_id')}
+                safe['uid'] = safe.get('uid') or doc.id
+                items.append(safe)
+        except Exception as e:
+            print(f"Firestore admin list error ({target_collection}): {e}")
+
+    if not items:
+        for doc_id, raw in _MEM_DB.get(target_collection, {}).items():
+            safe = {k: v for k, v in raw.items() if k not in ('password', 'passwordHash', '_id')}
+            safe['uid'] = safe.get('uid') or doc_id
+            items.append(safe)
+
+    return {
+        "status": "success",
+        "collection": target_collection,
+        "count": len(items),
+        "items": items,
+    }
+
+
 @app.get("/admin/{collection}/status")
 async def admin_get_verification_status(
     collection: str,
@@ -2162,8 +2202,15 @@ async def admin_get_verification_status(
     # Determine target Firestore collection
     target_collection = 'paakan' if norm_collection in ('drivers', 'paakan') else 'payani'
 
-    # Use in-memory store as primary, Firestore as fallback
-    all_docs: List[dict] = list(_MEM_DB.get(target_collection, {}).values())
+    all_docs: list[dict] = []
+    if db is not None:
+        try:
+            for doc in db.collection(target_collection).stream():
+                all_docs.append(doc.to_dict() or {})
+        except Exception:
+            pass
+    if not all_docs:
+        all_docs = list(_MEM_DB.get(target_collection, {}).values())
 
     # Count statuses
     pending = 0
@@ -2250,8 +2297,8 @@ async def admin_approve_user(
 async def admin_reject_user(
     collection: str,
     uid: str,
+    req: Request,
     credentials: dict = Depends(verify_admin_token),
-    req: Request = None,
 ):
     """Reject a user or driver application."""
     # Verify admin role
