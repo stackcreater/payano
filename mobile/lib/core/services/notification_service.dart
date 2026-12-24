@@ -47,9 +47,14 @@ class NotificationService {
   NotificationService._internal();
 
   // Token management
-  String? _fcmToken;
-  String? _userId;
-  String? _userRole;
+  /// Current FCM token
+  String? fcmToken;
+
+  /// Current user ID
+  String? userId;
+
+  /// Current user role
+  String? userRole;
   bool _isInitialized = false;
   bool _isPermissionRequested = false;
 
@@ -69,8 +74,8 @@ class NotificationService {
   }) async {
     if (_isInitialized) return;
 
-    _userId = userId;
-    _userRole = userRole;
+    this.userId = userId;
+    this.userRole = userRole;
 
     try {
       // Request notification permission
@@ -126,10 +131,10 @@ class NotificationService {
   Future<void> _getAndSaveFcmToken() async {
     try {
       final token = await FirebaseMessaging.instance.getToken();
-      _fcmToken = token;
+      fcmToken = token;
 
-      if (token != null && _userId != null) {
-        await _saveTokenToFirestore(token, _userId!, _userRole);
+      if (token != null && userId != null) {
+        await _saveTokenToFirestore(token, userId!, userRole);
         _tokenSubject.sink.add(token);
         debugPrint('[FCM] FCM token obtained and saved: ${token.substring(0, 20)}...');
       } else if (token == null) {
@@ -231,11 +236,11 @@ class NotificationService {
   /// Token refresh handler
   void _onTokenRefresh(String newToken) {
     debugPrint('[FCM] Token refreshed: $newToken');
-    _fcmToken = newToken;
+    fcmToken = newToken;
     _tokenSubject.sink.add(newToken);
-    final uid = _userId;
+    final uid = userId;
     if (uid != null && uid.isNotEmpty) {
-      _saveTokenToFirestore(newToken, uid, _userRole);
+      _saveTokenToFirestore(newToken, uid, userRole);
     }
   }
 
@@ -258,7 +263,7 @@ class NotificationService {
         enableVibration: true,
         playSound: true,
         sound: sound,
-        color: Color(0xFF66BB6A),
+        color: const Color(0xFF66BB6A),
         icon: '@mipmap/ic_launcher',
       );
 
@@ -266,14 +271,14 @@ class NotificationService {
       const iOSPlatformChannelSpecifics =
           DarwinNotificationDetails(presentSound: true);
 
-      // Web platform channel
-      final LinuxPlatformChannelSpecifics =
+      // Linux platform channel
+      const linuxPlatformChannelSpecifics =
           LinuxNotificationDetails();
 
       final platformChannelSpecifics = NotificationDetails(
         android: androidPlatformChannelSpecifics,
         iOS: iOSPlatformChannelSpecifics,
-        linux: LinuxPlatformChannelSpecifics,
+        linux: linuxPlatformChannelSpecifics,
       );
 
       await _localNotificationsPlugin.show(
@@ -389,18 +394,6 @@ class NotificationService {
         return 'You have a new notification';
     }
   }
-
-  /// Get FCM token
-  String? get fcmToken => _fcmToken;
-  set fcmToken(String? token) => _fcmToken = token;
-
-  /// Get current user ID
-  String? get userId => _userId;
-  set userId(String? id) => _userId = id;
-
-  /// Get current user role
-  String? get userRole => _userRole;
-  set userRole(String? role) => _userRole = role;
 
   /// Check if service is initialized
   bool get isInitialized => _isInitialized;

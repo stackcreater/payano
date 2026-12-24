@@ -455,6 +455,30 @@ async def db_query_where(collection: str, field: str, value: str) -> Optional[di
             return item
     return None
 
+async def db_find(collection: str, field: str, value: Any, limit: int = 50) -> list[dict]:
+    """Return up to `limit` matching documents from Firestore (with in-memory fallback)."""
+    if collection == "users":
+        collection = "payani"
+    elif collection == "drivers":
+        collection = "paakan"
+    results: list[dict] = []
+    if db is not None:
+        try:
+            docs = db.collection(collection).where(field, '==', value).limit(limit).stream()
+            for doc in docs:
+                data = {**doc.to_dict(), '_id': doc.id}
+                _MEM_DB.setdefault(collection, {})[doc.id] = data
+                results.append(data)
+            return results
+        except Exception as e:
+            print(f"Firestore find error: {e}")
+    for item in _MEM_DB.get(collection, {}).values():
+        if item.get(field) == value:
+            results.append(item)
+            if len(results) >= limit:
+                break
+    return results
+
 async def db_set(collection: str, doc_id: str, data: dict, merge: bool = False) -> bool:
     if collection == "users":
         collection = "payani"

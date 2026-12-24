@@ -685,9 +685,8 @@ class _DocumentVerificationScreenState
                       Text(
                         uploading
                             ? 'Uploading to Upstash Blob... ${(progress * 100).toInt()}%'
-                            : (failedMsg != null
-                                ? failedMsg
-                                : (confirmed && fileName.isNotEmpty
+                            : (failedMsg ??
+                                (confirmed && fileName.isNotEmpty
                                     ? 'Uploaded • $fileName'
                                     : doc.hint)),
                         maxLines: 2,

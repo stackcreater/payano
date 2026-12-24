@@ -6,13 +6,13 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 /// Initialize Flutter Local Notifications plugin
 Future<void> initLocalNotifications(
     FlutterLocalNotificationsPlugin localNotificationsPlugin) async {
-  final androidSettings = AndroidInitializationSettings(
+  const androidSettings = AndroidInitializationSettings(
     '@mipmap/ic_launcher',
   );
 
-  final iOSSettings = DarwinInitializationSettings();
+  const iOSSettings = DarwinInitializationSettings();
 
-  final initializationSettings = InitializationSettings(
+  const initializationSettings = InitializationSettings(
     android: androidSettings,
     iOS: iOSSettings,
   );
@@ -68,7 +68,7 @@ Future<void> _showForegroundLocalNotification(RemoteMessage message) async {
   final flutterLocalNotificationsPlugin =
       FlutterLocalNotificationsPlugin();
 
-  final androidPlatformChannelSpecifics = AndroidNotificationDetails(
+  const androidPlatformChannelSpecifics = AndroidNotificationDetails(
     'payano_notifications',
     'Payano Notifications',
     importance: Importance.high,
@@ -84,7 +84,7 @@ Future<void> _showForegroundLocalNotification(RemoteMessage message) async {
     presentSound: true,
   );
 
-  final platformChannelSpecifics = NotificationDetails(
+  const platformChannelSpecifics = NotificationDetails(
     android: androidPlatformChannelSpecifics,
     iOS: iOSPlatformChannelSpecifics,
   );
