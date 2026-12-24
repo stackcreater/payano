@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "if [ ! -d /tmp/flutter ]; then git clone https://github.com/flutter/flutter.git -b stable --depth 1 /tmp/flutter; fi",
+  "buildCommand": "if [ ! -f mobile/.env ]; then cp mobile/.env.example mobile/.env; fi && cd mobile && /tmp/flutter/bin/flutter pub get && /tmp/flutter/bin/flutter build web --release",
+  "outputDirectory": "mobile/build/web",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
