@@ -125,11 +125,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://payano-49f04.web.app",
-        "https://payano-49f04.firebaseapp.com",
-    ],
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -454,30 +450,6 @@ async def db_query_where(collection: str, field: str, value: str) -> Optional[di
         if item.get(field) == value:
             return item
     return None
-
-async def db_find(collection: str, field: str, value: Any, limit: int = 50) -> list[dict]:
-    """Return up to `limit` matching documents from Firestore (with in-memory fallback)."""
-    if collection == "users":
-        collection = "payani"
-    elif collection == "drivers":
-        collection = "paakan"
-    results: list[dict] = []
-    if db is not None:
-        try:
-            docs = db.collection(collection).where(field, '==', value).limit(limit).stream()
-            for doc in docs:
-                data = {**doc.to_dict(), '_id': doc.id}
-                _MEM_DB.setdefault(collection, {})[doc.id] = data
-                results.append(data)
-            return results
-        except Exception as e:
-            print(f"Firestore find error: {e}")
-    for item in _MEM_DB.get(collection, {}).values():
-        if item.get(field) == value:
-            results.append(item)
-            if len(results) >= limit:
-                break
-    return results
 
 async def db_set(collection: str, doc_id: str, data: dict, merge: bool = False) -> bool:
     if collection == "users":
@@ -1217,26 +1189,22 @@ async def register_captain(
     reg_id = uid_generator('reg')
     documents = req.documents or {}
 
-    # Preserve existing account fields (passwordHash, username, uid, createdAt, earnings)
-    existing_driver = await db_get("drivers", user_id) or {}
     captain_profile = {
-        **existing_driver,
-        "id": existing_driver.get("id") or user_id,
-        "uid": existing_driver.get("uid") or user_id,
+        "id": user_id,
         "userId": user_id,
-        "name": req.name or existing_driver.get("name", ""),
-        "phone": req.phone or existing_driver.get("phone", ""),
-        "email": req.email or existing_driver.get("email", ""),
+        "name": req.name,
+        "phone": req.phone,
+        "email": req.email or "",
         "role": "driver",
         "upi_id": req.upi_id,
         "upiId": req.upi_id,
         "upi_verified": True,
-        "isOnline": existing_driver.get("isOnline", True),
-        "isAvailable": existing_driver.get("isAvailable", True),
-        "rating": existing_driver.get("rating", 4.8),
-        "todayEarnings": existing_driver.get("todayEarnings", 0.0),
-        "verificationStatus": existing_driver.get("verificationStatus", "pending"),
-        "studentVerificationStatus": existing_driver.get("studentVerificationStatus", "unverified"),
+        "isOnline": True,
+        "isAvailable": True,
+        "rating": 4.8,
+        "todayEarnings": 0.0,
+        "verificationStatus": "pending",
+        "studentVerificationStatus": "unverified",
         "vehicle": {
             "vehicleType": req.vehicleType or "Scooter",
             "makeModel": req.makeModel or "Honda Activa 6G",
@@ -1246,7 +1214,7 @@ async def register_captain(
         "updatedAt": now,
     }
 
-    # Store merged record in drivers/paakan collection
+    # Store in drivers collection
     await db_set("drivers", user_id, captain_profile)
 
     # Also store application record in driver_registrations
@@ -1320,12 +1288,7 @@ async def api_complete_ride_p2p(
     # Fetch captain/driver info for direct UPI payee information
     driver = await db_get("drivers", driver_id) if driver_id else None
     captain_name = (driver.get("name") if driver else None) or ride.get("driverName") or "Payano Captain"
-    captain_upi = (driver.get("upi_id") or driver.get("upiId") if driver else None) or ride.get("driverUpiId") or ""
-    if not captain_upi:
-        raise HTTPException(
-            status_code=400,
-            detail="Captain has no registered UPI ID. Please add a valid UPI ID before completing the ride."
-        )
+    captain_upi = (driver.get("upi_id") or driver.get("upiId") if driver else None) or ride.get("driverUpiId") or "payano.captain@upi"
 
     # Calculate final fare
     estimated_fare = float(ride.get("estimatedFare", 45.0))
@@ -1333,16 +1296,12 @@ async def api_complete_ride_p2p(
         final_fare = round(float(req.finalFare), 2)
     else:
         final_fare = round(estimated_fare, 2)
-    if final_fare <= 0:
-        raise HTTPException(status_code=400, detail="finalFare must be greater than 0")
 
     driver_earnings = (
         round(float(req.driverEarnings), 2)
         if (req and req.driverEarnings is not None)
         else round(final_fare * 0.85, 2)
     )
-    if driver_earnings < 0:
-        raise HTTPException(status_code=400, detail="driverEarnings cannot be negative")
 
     # Generate NPCI Deep Link
     upi_deep_link = build_npci_upi_deeplink(
@@ -1450,7 +1409,7 @@ async def api_confirm_payment(
     if not caller_id and req and req.driverId:
         caller_id = req.driverId
 
-    if assigned_driver_id and (not caller_id or caller_id != assigned_driver_id):
+    if assigned_driver_id and caller_id and caller_id != assigned_driver_id:
         raise HTTPException(
             status_code=403,
             detail=f"Forbidden: Only the assigned captain (ID: {assigned_driver_id}) can confirm payment for this ride."
@@ -1509,7 +1468,7 @@ async def api_confirm_payment(
     await manager.broadcast(f"ride_{ride_id}", ride_closed_payload)
 
     return {
-        "ok": True,
+        "status": "success",
         "message": "Payment confirmed and ride closed successfully.",
         "rideId": ride_id,
         "status": "COMPLETED",

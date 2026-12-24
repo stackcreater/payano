@@ -225,7 +225,7 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                         }
                         messenger.showSnackBar(
                           SnackBar(
-                            content: const Row(
+                            content: Row(
                               children: [
                                 Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
                                 SizedBox(width: 8),

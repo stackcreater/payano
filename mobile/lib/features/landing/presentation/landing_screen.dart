@@ -699,20 +699,17 @@ class _HeroSection extends StatelessWidget {
               ],
             ),
             child: ClipOval(
-              child: Transform.scale(
-                scale: 1.06,
-                child: Image.asset(
-                  'assets/images/payano_hero_3d.jpg',
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) {
-                    return Container(
-                      color: skyMid,
-                      child: Center(
-                        child: Icon(Icons.two_wheeler_rounded, size: 80, color: blue),
-                      ),
-                    );
-                  },
-                ),
+              child: Image.asset(
+                'assets/images/payano_hero_3d.jpg',
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) {
+                  return Container(
+                    color: skyMid,
+                    child: Center(
+                      child: Icon(Icons.two_wheeler_rounded, size: 80, color: blue),
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -743,14 +740,14 @@ class _HeroSection extends StatelessWidget {
             ),
           ),
 
-          // ── Pill 3: Direct P2P UPI (Bottom-Left) ──────────────────────────
+          // ── Pill 3: Razorpay Ready (Bottom-Left) ──────────────────────────
           Positioned(
             bottom: 5,
             left: isDesktop ? 15 : 10,
             child: _FeaturePill(
-              icon: Icons.qr_code_2_rounded,
-              label: 'Zero-Fee Direct',
-              value: 'P2P UPI Pay',
+              icon: Icons.payment_rounded,
+              label: 'Razorpay Ready',
+              value: 'Instant UPI',
               dark: false,
               blue: blue,
             ),
