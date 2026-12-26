@@ -218,7 +218,7 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Active Driver • Verified',
+                            'Active Paakan • Verified',
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 16,
@@ -227,7 +227,7 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            user?.name ?? 'Driver Account',
+                            user?.name ?? 'Paakan Account',
                             style: const TextStyle(
                               color: Color(0xFFA7F3D0),
                               fontSize: 13,
@@ -236,7 +236,7 @@ class _DriverDocumentsScreenState extends ConsumerState<DriverDocumentsScreen> {
                           ),
                           const SizedBox(height: 2),
                           const Text(
-                            'All required student & driver documents are approved.',
+                            'All required student & Paakan documents are approved.',
                             style: TextStyle(
                               color: Color(0xFFD1FAE5),
                               fontSize: 11,

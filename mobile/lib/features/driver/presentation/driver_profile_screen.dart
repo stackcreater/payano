@@ -1,8 +1,17 @@
+import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:dio/dio.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/config/app_config.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/verification_upload_service.dart';
 import '../../../core/providers/auth_state_provider.dart';
 import '../../../shared/models/user_model.dart';
 import 'providers/driver_flow_provider.dart';
@@ -15,26 +24,455 @@ class DriverProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
+  final VerificationUploadService _uploadService = VerificationUploadService();
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+
+  bool _isLoading = true;
+  bool _isUploadingPhoto = false;
+  String? _loadError;
+
+  String _fullName = '';
+  String _email = '';
+  String _phone = '';
+  String _paakanId = '';
+  String _profileImageUrl = '';
+  Uint8List? _cachedAvatarBytes;
+
+  String _vehicleType = '';
+  String _vehicleModel = '';
+  String _vehicleRegNo = '';
+  String _vehicleColor = '';
+  bool _hasVehicleDetails = false;
+
+  double? _rating;
+  int _reviewCount = 0;
+  int? _ridesCompleted;
+  double? _monthlyEarnings;
+  int? _monthlyRides;
+  String? _monthlyOnlineTime;
+
   @override
   void initState() {
     super.initState();
-    Future.microtask(() {
-      final user = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
-      if (user != null && user.uid.isNotEmpty) {
-        ref.read(authServiceProvider).reloadUser(user.uid, preferredRole: UserRole.driver);
+    Future.microtask(_loadPaakanProfile);
+  }
+
+  Future<void> _loadPaakanProfile() async {
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _loadError = null;
+      });
+    }
+
+    try {
+      final authUser = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+      final uid = authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+      if (uid.isEmpty) {
+        throw Exception('Not authenticated. Please log in again.');
       }
-    });
+
+      await _loadCachedAvatar(uid);
+
+      await ref.read(authServiceProvider).reloadUser(uid, preferredRole: UserRole.driver);
+      final refreshedUser = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+
+      final firestore = FirebaseFirestore.instance;
+      final paakanSnap = await firestore.collection('paakan').doc(uid).get();
+      final regSnap = await firestore.collection('driver_registrations').doc(uid).get();
+      final paakanData = paakanSnap.data() ?? <String, dynamic>{};
+      final regData = regSnap.data() ?? <String, dynamic>{};
+
+      String resolvedPaakanId = (paakanData['driverCode'] ?? refreshedUser?.driverCode ?? '').toString().trim();
+      if (!RegExp(r'^PAY\d{4}$').hasMatch(resolvedPaakanId)) {
+        final backendCode = await _syncPaakanCodeFromBackend();
+        if (backendCode.isNotEmpty) {
+          resolvedPaakanId = backendCode;
+        }
+      }
+
+      String resolvedImageUrl = (paakanData['profileImage'] ?? refreshedUser?.profileImage ?? '').toString().trim();
+      if (resolvedImageUrl.isEmpty) {
+        final docs = paakanData['documents'] is Map
+            ? Map<String, dynamic>.from(paakanData['documents'] as Map)
+            : <String, dynamic>{};
+        final photoDoc = docs['photo'] is Map
+            ? Map<String, dynamic>.from(docs['photo'] as Map)
+            : <String, dynamic>{};
+        final directDocUrl = (photoDoc['url'] ?? photoDoc['blobUrl'] ?? paakanData['photoUrl'] ?? '').toString().trim();
+        if (directDocUrl.isNotEmpty) {
+          resolvedImageUrl = directDocUrl;
+        } else {
+          final storageKey = (photoDoc['storageKey'] ?? photoDoc['key'] ?? '').toString().trim();
+          if (storageKey.isNotEmpty) {
+            try {
+              resolvedImageUrl = await _uploadService.getSignedDocumentUrl(storageKey);
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (resolvedImageUrl.isNotEmpty) {
+        await _refreshAvatarCacheIfNeeded(uid, resolvedImageUrl);
+      }
+
+      final vehicleMap = paakanData['vehicle'] is Map
+          ? Map<String, dynamic>.from(paakanData['vehicle'] as Map)
+          : <String, dynamic>{};
+      final vType = (vehicleMap['vehicleType'] ?? regData['vehicleType'] ?? '').toString().trim();
+      final vModel = (vehicleMap['modelName'] ?? vehicleMap['makeModel'] ?? regData['makeModel'] ?? '').toString().trim();
+      final vReg = (vehicleMap['registrationNumber'] ?? regData['registrationNumber'] ?? '').toString().trim();
+      final vColor = (vehicleMap['color'] ?? regData['color'] ?? '').toString().trim();
+      final hasVehicle = vModel.isNotEmpty || vReg.isNotEmpty || vType.isNotEmpty;
+
+      double? realRating = _asDouble(paakanData['rating']);
+      int realReviewCount = _asInt(paakanData['reviewCount']) ?? 0;
+      int? totalCompleted = _asInt(paakanData['ridesCompleted']);
+      double? monthEarn = _asDouble(paakanData['monthlyEarnings']);
+      int? monthRides = _asInt(paakanData['monthlyRides']);
+      String? monthOnline = _nonEmptyString(paakanData['monthlyOnlineTime'] ?? paakanData['onlineDuration']);
+
+      try {
+        final ridesSnap = await firestore
+            .collection('rides')
+            .where('driverId', isEqualTo: uid)
+            .get();
+        if (ridesSnap.docs.isNotEmpty) {
+          final now = DateTime.now();
+          int completedCount = 0;
+          int currentMonthCount = 0;
+          double currentMonthEarn = 0.0;
+          double ratingSum = 0.0;
+          int ratingItems = 0;
+
+          for (final doc in ridesSnap.docs) {
+            final r = doc.data();
+            final status = (r['status'] ?? '').toString().trim().toLowerCase();
+            if (status == 'completed' || status == 'paid') {
+              completedCount++;
+              final fare = _asDouble(r['driverEarnings']) ?? _asDouble(r['fare']) ?? _asDouble(r['finalFare']) ?? 0.0;
+              final created = _parseAnyDate(r['completedAt'] ?? r['createdAt']);
+              if (created != null && created.year == now.year && created.month == now.month) {
+                currentMonthCount++;
+                currentMonthEarn += fare;
+              }
+              final rideRating = _asDouble(r['driverRating'] ?? r['rating']);
+              if (rideRating != null && rideRating > 0) {
+                ratingSum += rideRating;
+                ratingItems++;
+              }
+            }
+          }
+
+          totalCompleted = completedCount;
+          monthRides = currentMonthCount;
+          monthEarn = currentMonthEarn;
+          if (ratingItems > 0) {
+            realRating = double.parse((ratingSum / ratingItems).toStringAsFixed(1));
+            realReviewCount = ratingItems;
+          }
+        }
+      } catch (_) {}
+
+      if (!mounted) return;
+      setState(() {
+        _fullName = (paakanData['name'] ?? refreshedUser?.name ?? '').toString().trim();
+        _email = (paakanData['email'] ?? refreshedUser?.email ?? '').toString().trim();
+        _phone = (paakanData['phone'] ?? refreshedUser?.phone ?? '').toString().trim();
+        _paakanId = resolvedPaakanId;
+        _profileImageUrl = resolvedImageUrl;
+        _vehicleType = vType;
+        _vehicleModel = vModel;
+        _vehicleRegNo = vReg;
+        _vehicleColor = vColor;
+        _hasVehicleDetails = hasVehicle;
+        _rating = realRating;
+        _reviewCount = realReviewCount;
+        _ridesCompleted = totalCompleted;
+        _monthlyEarnings = monthEarn;
+        _monthlyRides = monthRides;
+        _monthlyOnlineTime = monthOnline;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = e.toString().replaceFirst('Exception: ', '');
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<String> _syncPaakanCodeFromBackend() async {
+    try {
+      String? token;
+      final fbUser = FirebaseAuth.instance.currentUser;
+      if (fbUser != null) {
+        token = await fbUser.getIdToken();
+      }
+      token ??= await _secureStorage.read(key: 'jwt_token');
+      if (token == null || token.isEmpty || token.startsWith('payano_jwt_')) return '';
+
+      final dio = Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 10),
+      ));
+      final resp = await dio.get(
+        '${AppConfig.apiBaseUrl}/auth/me',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      if (resp.data is Map && (resp.data as Map)['user'] is Map) {
+        final userMap = Map<String, dynamic>.from((resp.data as Map)['user'] as Map);
+        return (userMap['driverCode'] ?? '').toString().trim();
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  Future<void> _loadCachedAvatar(String uid) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cachedB64 = prefs.getString('paakan_avatar_b64_$uid');
+      final cachedUrl = prefs.getString('paakan_avatar_url_$uid') ?? '';
+      if (cachedB64 != null && cachedB64.isNotEmpty) {
+        final bytes = base64Decode(cachedB64);
+        if (mounted) {
+          setState(() {
+            _cachedAvatarBytes = bytes;
+            if (_profileImageUrl.isEmpty && cachedUrl.isNotEmpty) {
+              _profileImageUrl = cachedUrl;
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _refreshAvatarCacheIfNeeded(String uid, String url) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final prevUrl = prefs.getString('paakan_avatar_url_$uid') ?? '';
+      final hasBytes = (prefs.getString('paakan_avatar_b64_$uid') ?? '').isNotEmpty;
+      if (prevUrl == url && hasBytes) {
+        return;
+      }
+      final resp = await Dio().get<List<int>>(
+        url,
+        options: Options(responseType: ResponseType.bytes, receiveTimeout: const Duration(seconds: 15)),
+      );
+      if (resp.data != null && resp.data!.isNotEmpty) {
+        final bytes = Uint8List.fromList(resp.data!);
+        await prefs.setString('paakan_avatar_url_$uid', url);
+        await prefs.setString('paakan_avatar_b64_$uid', base64Encode(bytes));
+        if (mounted) {
+          setState(() => _cachedAvatarBytes = bytes);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pickAndUploadProfileImage() async {
+    final authUser = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+    final uid = authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (uid.isEmpty) return;
+
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 85,
+      );
+      if (picked == null) return;
+
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+
+      setState(() {
+        _cachedAvatarBytes = bytes;
+        _isUploadingPhoto = true;
+      });
+
+      final result = await _uploadService.uploadProfileImage(
+        role: 'paakan',
+        userId: uid,
+        bytes: bytes,
+        filename: picked.name.isNotEmpty ? picked.name : 'paakan_profile.jpg',
+      );
+
+      final uploadedUrl = (result['profileImage'] ?? result['url'] ?? '').toString().trim();
+      if (uploadedUrl.isNotEmpty) {
+        await FirebaseFirestore.instance.collection('paakan').doc(uid).set(
+          {'profileImage': uploadedUrl},
+          SetOptions(merge: true),
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('paakan_avatar_url_$uid', uploadedUrl);
+        await prefs.setString('paakan_avatar_b64_$uid', base64Encode(bytes));
+        await ref.read(authServiceProvider).reloadUser(uid, preferredRole: UserRole.driver);
+        if (mounted) {
+          setState(() => _profileImageUrl = uploadedUrl);
+        }
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Paakan profile photo updated successfully')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Profile photo upload failed: ${e.toString().replaceFirst('Exception: ', '')}')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isUploadingPhoto = false);
+      }
+    }
+  }
+
+  double? _asDouble(dynamic v) {
+    if (v == null) return null;
+    if (v is num) return v.toDouble();
+    return double.tryParse(v.toString());
+  }
+
+  int? _asInt(dynamic v) {
+    if (v == null) return null;
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v.toString());
+  }
+
+  String? _nonEmptyString(dynamic v) {
+    final s = v?.toString().trim() ?? '';
+    return s.isEmpty ? null : s;
+  }
+
+  DateTime? _parseAnyDate(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is DateTime) return raw;
+    if (raw is String) return DateTime.tryParse(raw);
+    try {
+      return (raw as dynamic).toDate() as DateTime?;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _initialsFromName(String name) {
+    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return 'P';
+    if (parts.length == 1) return parts[0][0].toUpperCase();
+    return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+  }
+
+  Widget _buildProfileAvatar(bool isDark) {
+    Widget inner;
+    if (_cachedAvatarBytes != null && _cachedAvatarBytes!.isNotEmpty) {
+      inner = ClipOval(
+        child: Image.memory(
+          _cachedAvatarBytes!,
+          width: 68,
+          height: 68,
+          fit: BoxFit.cover,
+        ),
+      );
+    } else if (_profileImageUrl.isNotEmpty) {
+      inner = ClipOval(
+        child: Image.network(
+          _profileImageUrl,
+          width: 68,
+          height: 68,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _buildInitialsAvatar(isDark),
+        ),
+      );
+    } else {
+      inner = _buildInitialsAvatar(isDark);
+    }
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          width: 68,
+          height: 68,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: const Color(0xFF2563EB), width: 2),
+          ),
+          child: inner,
+        ),
+        Positioned(
+          right: -2,
+          bottom: -2,
+          child: InkWell(
+            onTap: _isUploadingPhoto ? null : _pickAndUploadProfileImage,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: const Color(0xFF2563EB),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+              ),
+              child: _isUploadingPhoto
+                  ? const Padding(
+                      padding: EdgeInsets.all(5),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.camera_alt_rounded, size: 13, color: Colors.white),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInitialsAvatar(bool isDark) {
+    final initials = _initialsFromName(_fullName);
+    return Container(
+      width: 68,
+      height: 68,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: isDark ? const Color(0xFF1E3A8A) : const Color(0xFFEFF6FF),
+      ),
+      child: Center(
+        child: Text(
+          initials,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            color: isDark ? Colors.white : const Color(0xFF2563EB),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final driverState = ref.watch(driverFlowProvider);
-    final profile = driverState.profile;
-    final authUser = ref.watch(currentUserProvider) ?? ref.watch(authServiceProvider).currentUser;
-    final displayDriverCode = (authUser?.driverCode.isNotEmpty == true)
-        ? authUser!.driverCode
-        : (profile.driverId.isNotEmpty ? profile.driverId : 'Pending');
+    final authUser = ref.watch(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+    final displayPaakanId = _paakanId.isNotEmpty
+        ? _paakanId
+        : (authUser?.driverCode.isNotEmpty == true ? authUser!.driverCode : 'Not assigned yet');
+    final displayName = _fullName.isNotEmpty
+        ? _fullName
+        : (authUser?.name.isNotEmpty == true ? authUser!.name : 'Not added yet');
+    final displayEmail = _email.isNotEmpty
+        ? _email
+        : (authUser?.email.isNotEmpty == true ? authUser!.email : 'Not added yet');
+    final displayPhone = _phone.isNotEmpty
+        ? _phone
+        : (authUser?.phone.isNotEmpty == true ? authUser!.phone : 'Not added yet');
     final isApproved = authUser?.isVerificationApproved == true;
     final isPending = authUser?.isVerificationPending == true;
     final isRejected = authUser?.isVerificationRejected == true;
@@ -49,13 +487,49 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
 
             // Scrollable Profile Content
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Profile',
+              child: Builder(
+                builder: (context) {
+                  if (_isLoading) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (_loadError != null) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.error_outline_rounded, color: Color(0xFFEF4444), size: 42),
+                            const SizedBox(height: 12),
+                            Text(
+                              _loadError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: isDark ? Colors.white70 : const Color(0xFF475569),
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            ElevatedButton.icon(
+                              onPressed: _loadPaakanProfile,
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                  return RefreshIndicator(
+                    onRefresh: _loadPaakanProfile,
+                    child: SingleChildScrollView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Paakan Profile',
                       style: TextStyle(
                         fontSize: 26,
                         fontWeight: FontWeight.w800,
@@ -86,21 +560,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                         children: [
                           Row(
                             children: [
-                              // Avatar
-                              Container(
-                                width: 68,
-                                height: 68,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  image: const DecorationImage(
-                                    image: NetworkImage(
-                                      'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400',
-                                    ),
-                                    fit: BoxFit.cover,
-                                  ),
-                                  border: Border.all(color: const Color(0xFF2563EB), width: 2),
-                                ),
-                              ),
+                              _buildProfileAvatar(isDark),
                               const SizedBox(width: 14),
 
                               // Name & ID
@@ -109,7 +569,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      profile.name,
+                                      displayName,
                                       style: TextStyle(
                                         fontSize: 20,
                                         fontWeight: FontWeight.w800,
@@ -121,7 +581,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                                       children: [
                                         Flexible(
                                           child: Text(
-                                            'Driver ID: $displayDriverCode',
+                                            'Paakan ID: $displayPaakanId',
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               fontSize: 12,
@@ -130,13 +590,13 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                                             ),
                                           ),
                                         ),
-                                        if (displayDriverCode != 'Pending') ...[
+                                        if (RegExp(r'^PAY\d{4}$').hasMatch(displayPaakanId)) ...[
                                           const SizedBox(width: 6),
                                           InkWell(
                                             onTap: () {
-                                              Clipboard.setData(ClipboardData(text: displayDriverCode));
+                                              Clipboard.setData(ClipboardData(text: displayPaakanId));
                                               ScaffoldMessenger.of(context).showSnackBar(
-                                                SnackBar(content: Text('Driver ID $displayDriverCode copied')),
+                                                SnackBar(content: Text('Paakan ID $displayPaakanId copied')),
                                               );
                                             },
                                             borderRadius: BorderRadius.circular(6),
@@ -171,7 +631,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                                         const SizedBox(width: 4),
                                         Text(
                                           isApproved
-                                              ? 'Verified Driver'
+                                              ? 'Verified Paakan'
                                               : (isPending
                                                   ? 'Verification Pending'
                                                   : (isRejected
@@ -210,7 +670,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                                       const Icon(Icons.star_rounded, color: Color(0xFFF59E0B), size: 18),
                                       const SizedBox(width: 4),
                                       Text(
-                                        profile.rating.toString(),
+                                        _rating != null ? _rating!.toStringAsFixed(1) : 'N/A',
                                         style: TextStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.w800,
@@ -221,7 +681,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Rating',
+                                    _reviewCount > 0 ? 'Rating ($_reviewCount)' : 'Rating',
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
@@ -235,9 +695,9 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                               Column(
                                 children: [
                                   Text(
-                                    profile.ridesCompleted.toString(),
+                                    _ridesCompleted != null ? _ridesCompleted.toString() : 'Not available',
                                     style: TextStyle(
-                                      fontSize: 16,
+                                      fontSize: _ridesCompleted != null ? 16 : 12,
                                       fontWeight: FontWeight.w800,
                                       color: isDark ? Colors.white : const Color(0xFF0F172A),
                                     ),
@@ -254,28 +714,20 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                               ),
                               Container(height: 28, width: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
 
-                              // College Verified
+                              // Verification Status
                               Column(
                                 children: [
-                                  Row(
-                                    children: [
-                                      const Icon(Icons.verified_user_rounded, color: Color(0xFF10B981), size: 16),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        'College Verified',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w800,
-                                          color: isDark ? Colors.white : const Color(0xFF0F172A),
-                                        ),
-                                      ),
-                                    ],
+                                  Icon(
+                                    isApproved ? Icons.verified_user_rounded : Icons.shield_outlined,
+                                    color: isApproved ? const Color(0xFF10B981) : Colors.orange,
+                                    size: 18,
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Sona College',
+                                    isApproved ? 'Verified' : (isPending ? 'Pending' : 'Not Verified'),
                                     style: TextStyle(
-                                      fontSize: 10,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
                                       color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
                                     ),
                                   ),
@@ -307,68 +759,96 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                           color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
                         ),
                       ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 52,
-                            height: 52,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFEFF6FF),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Center(
-                              child: Icon(Icons.two_wheeler_rounded, color: Color(0xFF2563EB), size: 28),
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                      child: !_hasVehicleDetails
+                          ? Row(
                               children: [
-                                Text(
-                                  profile.vehicleModel,
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800,
-                                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                Container(
+                                  width: 48,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                    color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Icon(Icons.two_wheeler_rounded, color: Color(0xFF64748B), size: 24),
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Text(
+                                    'Vehicle details not added',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  profile.vehicleRegNo,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                                    fontWeight: FontWeight.w500,
+                              ],
+                            )
+                          : Row(
+                              children: [
+                                Container(
+                                  width: 52,
+                                  height: 52,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Center(
+                                    child: Icon(Icons.two_wheeler_rounded, color: Color(0xFF2563EB), size: 28),
                                   ),
                                 ),
-                                Text(
-                                  profile.vehicleColor,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _vehicleModel.isNotEmpty
+                                            ? _vehicleModel
+                                            : (_vehicleType.isNotEmpty ? _vehicleType : 'Not added yet'),
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w800,
+                                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        _vehicleRegNo.isNotEmpty ? _vehicleRegNo : 'Registration not added',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                      if (_vehicleColor.isNotEmpty)
+                                        Text(
+                                          _vehicleColor,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isApproved ? const Color(0xFFEFF6FF) : const Color(0xFFFEF3C7),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    isApproved ? 'Verified' : (isPending ? 'Pending' : 'Unverified'),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: isApproved ? const Color(0xFF2563EB) : const Color(0xFFD97706),
+                                    ),
                                   ),
                                 ),
                               ],
                             ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFEFF6FF),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Text(
-                              'Verified',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF2563EB),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                     const SizedBox(height: 20),
 
@@ -391,31 +871,44 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                           color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
                         ),
                       ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          _buildSummaryStat(
-                            icon: Icons.account_balance_wallet_rounded,
-                            value: '₹${profile.monthlyEarnings.toInt()}',
-                            label: 'Total Earnings',
-                            isDark: isDark,
-                          ),
-                          Container(height: 32, width: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
-                          _buildSummaryStat(
-                            icon: Icons.two_wheeler_rounded,
-                            value: profile.monthlyRides.toString(),
-                            label: 'Rides',
-                            isDark: isDark,
-                          ),
-                          Container(height: 32, width: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
-                          _buildSummaryStat(
-                            icon: Icons.access_time_rounded,
-                            value: profile.monthlyOnlineTime,
-                            label: 'Online Time',
-                            isDark: isDark,
-                          ),
-                        ],
-                      ),
+                      child: (_monthlyEarnings == null && _monthlyRides == null && _monthlyOnlineTime == null)
+                          ? Center(
+                              child: Text(
+                                'No earnings recorded this month yet',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                ),
+                              ),
+                            )
+                          : Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              children: [
+                                _buildSummaryStat(
+                                  icon: Icons.account_balance_wallet_rounded,
+                                  value: _monthlyEarnings != null
+                                      ? '₹${_monthlyEarnings!.toStringAsFixed(0)}'
+                                      : 'Not available',
+                                  label: 'Total Earnings',
+                                  isDark: isDark,
+                                ),
+                                Container(height: 32, width: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                                _buildSummaryStat(
+                                  icon: Icons.two_wheeler_rounded,
+                                  value: _monthlyRides != null ? _monthlyRides.toString() : 'Not available',
+                                  label: 'Rides',
+                                  isDark: isDark,
+                                ),
+                                Container(height: 32, width: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                                _buildSummaryStat(
+                                  icon: Icons.access_time_rounded,
+                                  value: _monthlyOnlineTime ?? 'Not available',
+                                  label: 'Online Time',
+                                  isDark: isDark,
+                                ),
+                              ],
+                            ),
                     ),
                     const SizedBox(height: 24),
 
@@ -441,18 +934,20 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                         children: [
                           _buildAccountTile(
                             icon: Icons.badge_outlined,
-                            title: 'Driver ID',
-                            subtitle: displayDriverCode,
-                            trailing: Icon(
-                              Icons.copy_rounded,
-                              size: 18,
-                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF2563EB),
-                            ),
+                            title: 'Paakan ID',
+                            subtitle: displayPaakanId,
+                            trailing: RegExp(r'^PAY\d{4}$').hasMatch(displayPaakanId)
+                                ? Icon(
+                                    Icons.copy_rounded,
+                                    size: 18,
+                                    color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF2563EB),
+                                  )
+                                : null,
                             onTap: () {
-                              if (displayDriverCode != 'Pending') {
-                                Clipboard.setData(ClipboardData(text: displayDriverCode));
+                              if (RegExp(r'^PAY\d{4}$').hasMatch(displayPaakanId)) {
+                                Clipboard.setData(ClipboardData(text: displayPaakanId));
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Driver ID $displayDriverCode copied')),
+                                  SnackBar(content: Text('Paakan ID $displayPaakanId copied')),
                                 );
                               }
                             },
@@ -460,15 +955,23 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                           ),
                           Divider(height: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)),
                           _buildAccountTile(
+                            icon: Icons.email_outlined,
+                            title: 'Email & Phone',
+                            subtitle: '$displayEmail • $displayPhone',
+                            onTap: () {},
+                            isDark: isDark,
+                          ),
+                          Divider(height: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)),
+                          _buildAccountTile(
                             icon: Icons.verified_user_outlined,
-                            title: 'Driver Verification',
+                            title: 'Paakan Verification',
                             subtitle: isApproved
                                 ? 'Status: Verified'
                                 : (isPending
                                     ? 'Status: Pending review'
                                     : (isRejected
                                         ? 'Status: Rejected • Tap to resubmit'
-                                        : 'Upload your driver documents')),
+                                        : 'Upload your Paakan documents')),
                             trailing: isApproved
                                 ? const Icon(Icons.check_circle,
                                     color: Color(0xFF16A34A), size: 22)
@@ -545,7 +1048,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                           _buildAccountTile(
                             icon: Icons.logout_rounded,
                             title: 'Log out',
-                            subtitle: 'Sign out from your driver account',
+                            subtitle: 'Sign out from your Paakan account',
                             isDestructive: true,
                             onTap: () => _showLogoutConfirmation(context, ref, isDark),
                             isDark: isDark,
@@ -556,6 +1059,9 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                     const SizedBox(height: 30),
                   ],
                 ),
+              ),
+            );
+                },
               ),
             ),
           ],
@@ -607,7 +1113,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Are you sure you want to log out\nfrom your driver account?',
+              'Are you sure you want to log out\nfrom your Paakan account?',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 14,
@@ -687,7 +1193,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
               Row(
                 children: [
                   Text(
-                    'Driver',
+                    'Paakan',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,

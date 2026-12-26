@@ -225,9 +225,9 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
   String _getAppBarTitle() {
     switch (_currentStep) {
       case 0:
-        return 'Become a Driver';
+        return 'Become a Paakan';
       case 1:
-        return 'Driver Eligibility';
+        return 'Paakan Eligibility';
       case 2:
         return 'Vehicle Details';
       case 3:
@@ -237,7 +237,7 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
       case 5:
         return 'Application Submitted';
       default:
-        return 'Become a Driver';
+        return 'Become a Paakan';
     }
   }
 
@@ -579,7 +579,7 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Complete the requirements below to become a Payano driver.',
+                    'Complete the requirements below to become a Payano Paakan.',
                     style: TextStyle(
                       fontSize: 14,
                       color: isDark ? Colors.white70 : const Color(0xFF6B7280),
@@ -1840,7 +1840,7 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
         ),
         const SizedBox(height: 8),
         Text(
-          'Your driver application has been submitted and is currently under review.',
+          'Your Paakan application has been submitted and is currently under review.',
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 14,
@@ -1874,7 +1874,7 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Your Driver ID',
+                            'Your Paakan ID',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -1895,11 +1895,11 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
                       ),
                     ),
                     IconButton(
-                      tooltip: 'Copy Driver ID',
+                      tooltip: 'Copy Paakan ID',
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: driverCode));
                         ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Driver ID $driverCode copied')),
+                          SnackBar(content: Text('Paakan ID $driverCode copied')),
                         );
                       },
                       icon: const Icon(Icons.copy_rounded, color: Color(0xFF2563EB), size: 20),
@@ -2041,7 +2041,7 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
               const SizedBox(height: 6),
               _buildBullet("2. You'll receive an in-app notification once your account is active."),
               const SizedBox(height: 6),
-              _buildBullet('3. Go to Driver Home, switch Online, and start accepting rides.'),
+              _buildBullet('3. Go to Paakan Home, switch Online, and start accepting rides.'),
             ],
           ),
         ),
@@ -2049,7 +2049,7 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
 
         // Go to Home Button
         AppButton(
-          text: 'Go to Driver Home →',
+          text: 'Go to Paakan Home →',
           onPressed: () => context.go('/driver/home'),
         ),
         const SizedBox(height: 24),

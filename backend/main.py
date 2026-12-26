@@ -46,34 +46,41 @@ ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', '')
 PORT = int(os.getenv('PORT', os.getenv('FASTAPI_PORT', '8000')))
 MAPPLS_REST_API_KEY = os.getenv('MAPPLS_REST_API_KEY', '')
-DRIVER_CODE_PREFIX = (os.getenv('DRIVER_CODE_PREFIX', 'DIR-SOM') or 'DIR-SOM').strip()
-DRIVER_CODE_PAD = max(1, int(os.getenv('DRIVER_CODE_PAD', '3')))
+DRIVER_CODE_PREFIX = 'PAY'
+DRIVER_CODE_PAD = 4
+DRIVER_CODE_MAX = 9999
 _driver_code_lock = asyncio.Lock()
 _driver_code_seq = 0
 
 
 def format_driver_code(seq: int) -> str:
-    prefix = (os.getenv('DRIVER_CODE_PREFIX', DRIVER_CODE_PREFIX) or 'DIR-SOM').strip()
-    pad = max(1, int(os.getenv('DRIVER_CODE_PAD', str(DRIVER_CODE_PAD))))
-    return f"{prefix}-{seq:0{pad}d}"
+    if seq < 1 or seq > DRIVER_CODE_MAX:
+        raise HTTPException(
+            status_code=507,
+            detail="Paakan ID capacity exhausted (PAY0001-PAY9999). Please contact support.",
+        )
+    return f"{DRIVER_CODE_PREFIX}{seq:0{DRIVER_CODE_PAD}d}"
+
+
+def _is_valid_paakan_code(code: Optional[str]) -> bool:
+    return bool(code and isinstance(code, str) and re.match(r"^PAY\d{4}$", code.strip()))
 
 
 def _extract_driver_code_seq(code: Optional[str]) -> int:
     if not code or not isinstance(code, str):
         return 0
-    prefix = (os.getenv('DRIVER_CODE_PREFIX', DRIVER_CODE_PREFIX) or 'DIR-SOM').strip()
-    m = re.match(rf"^{re.escape(prefix)}-(\d+)$", code.strip())
+    m = re.match(r"^PAY(\d{4})$", code.strip())
     return int(m.group(1)) if m else 0
 
 
 async def generate_next_driver_code() -> str:
-    """Atomically allocates the next sequential public Driver ID (e.g. DIR-SOM-001)."""
+    """Atomically allocates the next sequential public Paakan ID (e.g. PAY0001)."""
     global _driver_code_seq
     if db is not None:
         from firebase_admin import firestore as fb_firestore
 
         def _tx_allocate() -> str:
-            counter_ref = db.collection("counters").document("driver_code")
+            counter_ref = db.collection("counters").document("paakan_code")
             transaction = db.transaction()
 
             @fb_firestore.transactional
@@ -87,16 +94,17 @@ async def generate_next_driver_code() -> str:
                     for d in db.collection("paakan").stream():
                         last_seq = max(last_seq, _extract_driver_code_seq((d.to_dict() or {}).get("driverCode")))
                 next_seq = last_seq + 1
+                code = format_driver_code(next_seq)
                 tx.set(
                     counter_ref,
                     {
                         "lastSeq": next_seq,
-                        "prefix": (os.getenv('DRIVER_CODE_PREFIX', DRIVER_CODE_PREFIX) or 'DIR-SOM').strip(),
+                        "prefix": DRIVER_CODE_PREFIX,
                         "updatedAt": datetime.now(timezone.utc).isoformat(),
                     },
                     merge=True,
                 )
-                return format_driver_code(next_seq)
+                return code
 
             return _increment(transaction)
 
@@ -107,18 +115,20 @@ async def generate_next_driver_code() -> str:
         max_existing = _driver_code_seq
         for doc in _MEM_DB.get("paakan", {}).values():
             max_existing = max(max_existing, _extract_driver_code_seq(doc.get("driverCode")))
-        _driver_code_seq = max_existing + 1
-        return format_driver_code(_driver_code_seq)
+        next_seq = max_existing + 1
+        code = format_driver_code(next_seq)
+        _driver_code_seq = next_seq
+        return code
 
 
 async def ensure_driver_code(uid: str, existing_doc: Optional[dict] = None) -> str:
-    """Returns existing driverCode if present; otherwise atomically assigns and persists one."""
-    if existing_doc and isinstance(existing_doc.get("driverCode"), str) and existing_doc["driverCode"].strip():
+    """Returns existing PAY0000 driverCode if valid; otherwise safely migrates/assigns and persists one."""
+    if existing_doc and _is_valid_paakan_code(existing_doc.get("driverCode")):
         return existing_doc["driverCode"].strip()
 
     if uid:
         stored = await db_get("paakan", uid)
-        if stored and isinstance(stored.get("driverCode"), str) and stored["driverCode"].strip():
+        if stored and _is_valid_paakan_code(stored.get("driverCode")):
             return stored["driverCode"].strip()
 
     code = await generate_next_driver_code()
@@ -833,7 +843,7 @@ async def login(req: LoginRequest):
 
     uid = user_data.get('_id', user_data.get('uid', user_data.get('userId', '')))
 
-    if req.role == 'driver' and not (isinstance(user_data.get('driverCode'), str) and user_data['driverCode'].strip()):
+    if req.role == 'driver' and not _is_valid_paakan_code(user_data.get('driverCode')):
         user_data['driverCode'] = await ensure_driver_code(uid, user_data)
 
     token = create_token({
@@ -871,7 +881,7 @@ async def me(current_user: dict = Depends(get_current_user)):
         cached = await redis_client.get_cached_user(uid)
     if cached:
         safe_cached = {k: v for k, v in cached.items() if k not in ('password', 'passwordHash', '_id')}
-        if role == 'driver' and not (isinstance(safe_cached.get('driverCode'), str) and safe_cached['driverCode'].strip()):
+        if role == 'driver' and not _is_valid_paakan_code(safe_cached.get('driverCode')):
             safe_cached['driverCode'] = await ensure_driver_code(uid, safe_cached)
             await redis_client.cache_driver(uid, safe_cached)
         return {"status": "success", "user": safe_cached, "source": "redis_cache"}
@@ -881,7 +891,7 @@ async def me(current_user: dict = Depends(get_current_user)):
     if not data:
         raise HTTPException(status_code=404, detail="User not found")
     response_data = {k: v for k, v in data.items() if k not in ('password', 'passwordHash', '_id')}
-    if role == 'driver' and not (isinstance(response_data.get('driverCode'), str) and response_data['driverCode'].strip()):
+    if role == 'driver' and not _is_valid_paakan_code(response_data.get('driverCode')):
         response_data['driverCode'] = await ensure_driver_code(uid, response_data)
 
     # Populate Redis Cache

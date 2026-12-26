@@ -403,7 +403,7 @@ class _DriverEarningsScreenState extends ConsumerState<DriverEarningsScreen> {
               Row(
                 children: [
                   Text(
-                    'Driver',
+                    'Paakan',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,

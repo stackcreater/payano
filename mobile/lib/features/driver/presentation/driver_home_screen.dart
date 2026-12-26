@@ -181,7 +181,7 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                     ),
                     SizedBox(height: 2),
                     Text(
-                      'Driver',
+                      'Paakan',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
@@ -845,7 +845,7 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                       const SizedBox(height: 2),
                       Row(
                         children: [
-                          const Text('Driver', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          const Text('Paakan', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                           const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

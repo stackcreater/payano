@@ -424,8 +424,8 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
 
             const SizedBox(height: 20),
 
-            // ── Section 2: Driver & Trip Preferences ──
-            _buildSectionHeader('Driver & Trip Preferences', isDark),
+            // ── Section 2: Paakan & Trip Preferences ──
+            _buildSectionHeader('Paakan & Trip Preferences', isDark),
             _buildSettingsCard(
               isDark: isDark,
               children: [
