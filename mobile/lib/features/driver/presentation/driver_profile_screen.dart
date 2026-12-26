@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/services/auth_service.dart';
@@ -31,6 +32,9 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
     final driverState = ref.watch(driverFlowProvider);
     final profile = driverState.profile;
     final authUser = ref.watch(currentUserProvider) ?? ref.watch(authServiceProvider).currentUser;
+    final displayDriverCode = (authUser?.driverCode.isNotEmpty == true)
+        ? authUser!.driverCode
+        : (profile.driverId.isNotEmpty ? profile.driverId : 'Pending');
     final isApproved = authUser?.isVerificationApproved == true;
     final isPending = authUser?.isVerificationPending == true;
     final isRejected = authUser?.isVerificationRejected == true;
@@ -113,13 +117,40 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                                       ),
                                     ),
                                     const SizedBox(height: 2),
-                                    Text(
-                                      'Driver ID: ${profile.driverId}',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                                        fontWeight: FontWeight.w500,
-                                      ),
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            'Driver ID: $displayDriverCode',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        if (displayDriverCode != 'Pending') ...[
+                                          const SizedBox(width: 6),
+                                          InkWell(
+                                            onTap: () {
+                                              Clipboard.setData(ClipboardData(text: displayDriverCode));
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(content: Text('Driver ID $displayDriverCode copied')),
+                                              );
+                                            },
+                                            borderRadius: BorderRadius.circular(6),
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(2),
+                                              child: Icon(
+                                                Icons.copy_rounded,
+                                                size: 14,
+                                                color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF2563EB),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                     const SizedBox(height: 6),
                                     Row(
@@ -408,6 +439,26 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                       ),
                       child: Column(
                         children: [
+                          _buildAccountTile(
+                            icon: Icons.badge_outlined,
+                            title: 'Driver ID',
+                            subtitle: displayDriverCode,
+                            trailing: Icon(
+                              Icons.copy_rounded,
+                              size: 18,
+                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF2563EB),
+                            ),
+                            onTap: () {
+                              if (displayDriverCode != 'Pending') {
+                                Clipboard.setData(ClipboardData(text: displayDriverCode));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Driver ID $displayDriverCode copied')),
+                                );
+                              }
+                            },
+                            isDark: isDark,
+                          ),
+                          Divider(height: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)),
                           _buildAccountTile(
                             icon: Icons.verified_user_outlined,
                             title: 'Driver Verification',

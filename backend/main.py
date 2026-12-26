@@ -13,6 +13,7 @@ import string
 import hashlib
 import hmac
 import secrets
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Any
 from contextlib import asynccontextmanager
@@ -45,6 +46,85 @@ ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', '')
 PORT = int(os.getenv('PORT', os.getenv('FASTAPI_PORT', '8000')))
 MAPPLS_REST_API_KEY = os.getenv('MAPPLS_REST_API_KEY', '')
+DRIVER_CODE_PREFIX = (os.getenv('DRIVER_CODE_PREFIX', 'DIR-SOM') or 'DIR-SOM').strip()
+DRIVER_CODE_PAD = max(1, int(os.getenv('DRIVER_CODE_PAD', '3')))
+_driver_code_lock = asyncio.Lock()
+_driver_code_seq = 0
+
+
+def format_driver_code(seq: int) -> str:
+    prefix = (os.getenv('DRIVER_CODE_PREFIX', DRIVER_CODE_PREFIX) or 'DIR-SOM').strip()
+    pad = max(1, int(os.getenv('DRIVER_CODE_PAD', str(DRIVER_CODE_PAD))))
+    return f"{prefix}-{seq:0{pad}d}"
+
+
+def _extract_driver_code_seq(code: Optional[str]) -> int:
+    if not code or not isinstance(code, str):
+        return 0
+    prefix = (os.getenv('DRIVER_CODE_PREFIX', DRIVER_CODE_PREFIX) or 'DIR-SOM').strip()
+    m = re.match(rf"^{re.escape(prefix)}-(\d+)$", code.strip())
+    return int(m.group(1)) if m else 0
+
+
+async def generate_next_driver_code() -> str:
+    """Atomically allocates the next sequential public Driver ID (e.g. DIR-SOM-001)."""
+    global _driver_code_seq
+    if db is not None:
+        from firebase_admin import firestore as fb_firestore
+
+        def _tx_allocate() -> str:
+            counter_ref = db.collection("counters").document("driver_code")
+            transaction = db.transaction()
+
+            @fb_firestore.transactional
+            def _increment(tx):
+                snap = counter_ref.get(transaction=tx)
+                if snap.exists:
+                    last_seq = int((snap.to_dict() or {}).get("lastSeq", 0))
+                else:
+                    # Seed from existing paakan docs on first run to avoid collisions
+                    last_seq = 0
+                    for d in db.collection("paakan").stream():
+                        last_seq = max(last_seq, _extract_driver_code_seq((d.to_dict() or {}).get("driverCode")))
+                next_seq = last_seq + 1
+                tx.set(
+                    counter_ref,
+                    {
+                        "lastSeq": next_seq,
+                        "prefix": (os.getenv('DRIVER_CODE_PREFIX', DRIVER_CODE_PREFIX) or 'DIR-SOM').strip(),
+                        "updatedAt": datetime.now(timezone.utc).isoformat(),
+                    },
+                    merge=True,
+                )
+                return format_driver_code(next_seq)
+
+            return _increment(transaction)
+
+        async with _driver_code_lock:
+            return await asyncio.to_thread(_tx_allocate)
+
+    async with _driver_code_lock:
+        max_existing = _driver_code_seq
+        for doc in _MEM_DB.get("paakan", {}).values():
+            max_existing = max(max_existing, _extract_driver_code_seq(doc.get("driverCode")))
+        _driver_code_seq = max_existing + 1
+        return format_driver_code(_driver_code_seq)
+
+
+async def ensure_driver_code(uid: str, existing_doc: Optional[dict] = None) -> str:
+    """Returns existing driverCode if present; otherwise atomically assigns and persists one."""
+    if existing_doc and isinstance(existing_doc.get("driverCode"), str) and existing_doc["driverCode"].strip():
+        return existing_doc["driverCode"].strip()
+
+    if uid:
+        stored = await db_get("paakan", uid)
+        if stored and isinstance(stored.get("driverCode"), str) and stored["driverCode"].strip():
+            return stored["driverCode"].strip()
+
+    code = await generate_next_driver_code()
+    if uid:
+        await db_set("paakan", uid, {"driverCode": code}, merge=True)
+    return code
 
 latest_ride_request = None
 if not os.getenv('JWT_SECRET'):
@@ -596,10 +676,12 @@ async def signup(req: SignupRequest):
     password_hash = _hash_password(req.password)
 
     if req.role == 'driver':
+        driver_code = await generate_next_driver_code()
         user_data = {
             "id": f"drv_{uid}",
             "uid": uid,
             "userId": uid,
+            "driverCode": driver_code,
             "username": req.username.strip(),
             "name": req.name.strip(),
             "phone": standard_phone,
@@ -751,6 +833,9 @@ async def login(req: LoginRequest):
 
     uid = user_data.get('_id', user_data.get('uid', user_data.get('userId', '')))
 
+    if req.role == 'driver' and not (isinstance(user_data.get('driverCode'), str) and user_data['driverCode'].strip()):
+        user_data['driverCode'] = await ensure_driver_code(uid, user_data)
+
     token = create_token({
         "uid": uid,
         "username": user_data.get('username', login_query),
@@ -786,6 +871,9 @@ async def me(current_user: dict = Depends(get_current_user)):
         cached = await redis_client.get_cached_user(uid)
     if cached:
         safe_cached = {k: v for k, v in cached.items() if k not in ('password', 'passwordHash', '_id')}
+        if role == 'driver' and not (isinstance(safe_cached.get('driverCode'), str) and safe_cached['driverCode'].strip()):
+            safe_cached['driverCode'] = await ensure_driver_code(uid, safe_cached)
+            await redis_client.cache_driver(uid, safe_cached)
         return {"status": "success", "user": safe_cached, "source": "redis_cache"}
 
     collection = get_collection(role)
@@ -793,6 +881,8 @@ async def me(current_user: dict = Depends(get_current_user)):
     if not data:
         raise HTTPException(status_code=404, detail="User not found")
     response_data = {k: v for k, v in data.items() if k not in ('password', 'passwordHash', '_id')}
+    if role == 'driver' and not (isinstance(response_data.get('driverCode'), str) and response_data['driverCode'].strip()):
+        response_data['driverCode'] = await ensure_driver_code(uid, response_data)
 
     # Populate Redis Cache
     if role == 'driver':
@@ -1188,10 +1278,13 @@ async def register_captain(
     now = datetime.now(timezone.utc).isoformat()
     reg_id = uid_generator('reg')
     documents = req.documents or {}
+    existing_driver = await db_get("drivers", user_id)
+    driver_code = await ensure_driver_code(user_id, existing_driver)
 
     captain_profile = {
         "id": user_id,
         "userId": user_id,
+        "driverCode": driver_code,
         "name": req.name,
         "phone": req.phone,
         "email": req.email or "",
@@ -1254,6 +1347,7 @@ async def register_captain(
         "message": "Captain registered successfully with direct P2P UPI payment configuration",
         "captain": {
             "id": user_id,
+            "driverCode": driver_code,
             "name": req.name,
             "phone": req.phone,
             "upi_id": req.upi_id,
@@ -1924,9 +2018,13 @@ async def register_driver(req: DriverRegisterRequest):
         "updatedAt": now,
     }
 
+    existing_driver = await db_get("drivers", req.userId)
+    driver_code = await ensure_driver_code(req.userId, existing_driver)
+
     driver_data = {
         "id": f"drv_{req.userId}",
         "userId": req.userId,
+        "driverCode": driver_code,
         "name": req.name,
         "phone": req.phone,
         "email": req.email,
@@ -1951,13 +2049,14 @@ async def register_driver(req: DriverRegisterRequest):
         },
     }
 
-    await db_set("driver_registrations", req.userId, registration_data, merge=True)
+    await db_set("driver_registrations", req.userId, {**registration_data, "driverCode": driver_code}, merge=True)
     await db_set("drivers", req.userId, driver_data, merge=True)
 
     return {
         "status": "success",
         "message": "Driver registration submitted successfully!",
-        "registration": registration_data,
+        "driverCode": driver_code,
+        "registration": {**registration_data, "driverCode": driver_code},
         "driver": driver_data,
     }
 

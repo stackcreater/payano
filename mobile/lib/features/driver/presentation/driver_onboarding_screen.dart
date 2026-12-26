@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -1846,6 +1847,68 @@ class _DriverOnboardingScreenState extends ConsumerState<DriverOnboardingScreen>
             color: isDark ? Colors.white70 : const Color(0xFF6B7280),
             height: 1.4,
           ),
+        ),
+        Builder(
+          builder: (context) {
+            final authUser = ref.watch(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
+            final driverCode = (authUser?.driverCode ?? '').trim();
+            if (driverCode.isEmpty) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1E293B) : const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: isDark ? const Color(0xFF334155) : const Color(0xFFBFDBFE),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.badge_outlined, color: Color(0xFF2563EB), size: 22),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Your Driver ID',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          SelectableText(
+                            driverCode,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                              color: isDark ? Colors.white : const Color(0xFF1E3A8A),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Copy Driver ID',
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: driverCode));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Driver ID $driverCode copied')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, color: Color(0xFF2563EB), size: 20),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
         const SizedBox(height: 24),
 

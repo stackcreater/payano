@@ -114,6 +114,7 @@ class UserModel {
   // Driver-specific: UPI
   final String upiId;          // e.g. ravi.captain@okaxis
   final bool upiVerified;
+  final String driverCode;     // Public-facing Driver ID, e.g. DIR-SOM-001
 
   UserModel({
     required this.uid,
@@ -141,6 +142,7 @@ class UserModel {
     this.emergencyContacts = const [],
     this.upiId = '',
     this.upiVerified = false,
+    this.driverCode = '',
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
@@ -208,6 +210,7 @@ class UserModel {
         'emergencyContacts': emergencyContacts,
         'upiId': upiId,
         'upiVerified': upiVerified,
+        'driverCode': driverCode,
         'createdAt': createdAt.toIso8601String(),
       };
 
@@ -269,6 +272,7 @@ class UserModel {
           [],
       upiId: (map['upiId'] ?? '').toString(),
       upiVerified: map['upiVerified'] == true,
+      driverCode: (map['driverCode'] ?? '').toString(),
       createdAt: parseDate(map['createdAt']) ?? DateTime.now(),
     );
   }
@@ -299,6 +303,7 @@ class UserModel {
     List<String>? emergencyContacts,
     String? upiId,
     bool? upiVerified,
+    String? driverCode,
     DateTime? createdAt,
   }) {
     return UserModel(
@@ -327,6 +332,7 @@ class UserModel {
       emergencyContacts: emergencyContacts ?? this.emergencyContacts,
       upiId: upiId ?? this.upiId,
       upiVerified: upiVerified ?? this.upiVerified,
+      driverCode: driverCode ?? this.driverCode,
       createdAt: createdAt ?? this.createdAt,
     );
   }

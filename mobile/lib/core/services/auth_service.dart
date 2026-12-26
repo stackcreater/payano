@@ -1011,9 +1011,17 @@ class AuthService {
     };
 
     // 1. Send HTTP request to backend REST API
+    String returnedDriverCode = _currentUser?.driverCode ?? '';
     try {
       final dio = Dio();
-      await dio.post('${AppConfig.apiBaseUrl}/driver/register', data: regData);
+      final resp = await dio.post('${AppConfig.apiBaseUrl}/driver/register', data: regData);
+      if (resp.data is Map) {
+        final map = Map<String, dynamic>.from(resp.data as Map);
+        final fromResp = (map['driverCode'] ?? (map['driver'] is Map ? (map['driver'] as Map)['driverCode'] : '') ?? '').toString().trim();
+        if (fromResp.isNotEmpty) {
+          returnedDriverCode = fromResp;
+        }
+      }
     } catch (e) {
       // Direct REST server fallback or offline mode handling
     }
@@ -1068,6 +1076,7 @@ class AuthService {
       vehicleRcStatus: DocStatus.uploaded,
       studentVerificationStatus: _currentUser?.studentVerificationStatus ?? 'pending',
       profileSetupCompleted: true,
+      driverCode: returnedDriverCode,
     );
     _authStateController.add(_currentUser);
   }
