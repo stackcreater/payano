@@ -318,6 +318,10 @@ class FirebaseLoginRequest(BaseModel):
     idToken: str
     role: str = 'rider'
 
+class ResolveIdentifierRequest(BaseModel):
+    identifier: str
+    role: str = 'rider'
+
 class StudentVerifyRequest(BaseModel):
     userId: str
     role: str = 'rider'
@@ -919,30 +923,65 @@ async def login(req: LoginRequest):
     return {"status": "success", "message": "Login successful", "token": token, "user": response_data}
 
 
+@app.post("/auth/resolve-identifier")
+async def resolve_identifier(req: ResolveIdentifierRequest):
+    """Securely resolves a username, email, or phone number to the registered account's email & role."""
+    ident = (req.identifier or "").strip()
+    if not ident:
+        raise HTTPException(status_code=400, detail="Email, username, or mobile number is required.")
+
+    target_col = get_collection(req.role)
+    other_col = "payani" if target_col == "paakan" else "paakan"
+
+    user_data = await db_find_user(target_col, ident)
+    if not user_data and "@" in ident:
+        user_data = await db_query_where(target_col, "email", ident.lower())
+
+    if not user_data:
+        other_user = await db_find_user(other_col, ident)
+        if not other_user and "@" in ident:
+            other_user = await db_query_where(other_col, "email", ident.lower())
+        if other_user:
+            other_label = "Paakan" if other_col == "paakan" else "Payani"
+            raise HTTPException(
+                status_code=403,
+                detail=f"This account is registered as {other_label}. Please switch tabs to sign in.",
+            )
+        raise HTTPException(status_code=404, detail="No account found with those details.")
+
+    email = (user_data.get("email") or "").strip()
+    uid = user_data.get("_id", user_data.get("uid", user_data.get("userId", "")))
+    return {
+        "status": "success",
+        "email": email,
+        "uid": uid,
+        "role": user_data.get("role", req.role),
+    }
+
+
 @app.get("/auth/me")
 async def me(current_user: dict = Depends(get_current_user)):
     uid = current_user.get('uid')
     role = current_user.get('role', 'rider')
 
-    # Try Redis Cache first
-    if role == 'driver':
-        cached = await redis_client.get_cached_driver(uid)
-    else:
-        cached = await redis_client.get_cached_user(uid)
-    if cached:
-        safe_cached = {k: v for k, v in cached.items() if k not in ('password', 'passwordHash', '_id')}
-        if role == 'driver' and not _is_valid_paakan_code(safe_cached.get('driverCode')):
-            safe_cached['driverCode'] = await ensure_driver_code(uid, safe_cached)
-            await redis_client.cache_driver(uid, safe_cached)
-        return {"status": "success", "user": safe_cached, "source": "redis_cache"}
-
     collection = get_collection(role)
     data = await db_get(collection, uid)
     if not data:
+        # Try opposite collection only if uid matches
         raise HTTPException(status_code=404, detail="User not found")
     response_data = {k: v for k, v in data.items() if k not in ('password', 'passwordHash', '_id')}
-    if role == 'driver' and not _is_valid_paakan_code(response_data.get('driverCode')):
-        response_data['driverCode'] = await ensure_driver_code(uid, response_data)
+    if role == 'driver':
+        if not _is_valid_paakan_code(response_data.get('driverCode')):
+            response_data['driverCode'] = await ensure_driver_code(uid, response_data)
+        if not response_data.get('vehicle'):
+            reg_doc = await db_get('driver_registrations', uid)
+            if reg_doc:
+                response_data['vehicle'] = {
+                    'vehicleType': reg_doc.get('vehicleType', ''),
+                    'modelName': reg_doc.get('makeModel', ''),
+                    'registrationNumber': reg_doc.get('registrationNumber', ''),
+                    'color': reg_doc.get('color', ''),
+                }
 
     # Populate Redis Cache
     if role == 'driver':

@@ -35,6 +35,16 @@ service cloud.firestore {
       }
     }
 
+    // Driver Registrations Collection
+    match /driver_registrations/{driverId} {
+      allow read, create, update: if isOwner(driverId) || isAdmin();
+    }
+
+    // Wallet Transactions Ledger
+    match /wallet_transactions/{txId} {
+      allow read: if isAuthenticated() && (resource.data.driverId == request.auth.uid || isAdmin());
+    }
+
     // Rides Collection
     match /rides/{rideId} {
       allow read: if isAuthenticated();
