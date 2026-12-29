@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -140,9 +141,11 @@ class RideNotifier extends StateNotifier<RideState> {
 
     final finalFare = (rawFare - state.discountAmount).clamp(20.0, 5000.0);
 
+    final realUid = FirebaseAuth.instance.currentUser?.uid ?? 'usr_rider_1';
+
     // Call REST backend POST /rides/create (or fallback to local creation if offline)
     final createdRide = await _rideService.createRide(
-      passengerId: 'usr_rider_1',
+      passengerId: realUid,
       passengerName: passengerName,
       passengerPhone: passengerPhone,
       pickupLat: state.pickup!.latitude,
@@ -184,23 +187,26 @@ class RideNotifier extends StateNotifier<RideState> {
     _matchingTimer = Timer(const Duration(seconds: 4), () async {
       if (state.currentRide == null || state.currentRide!.status != RideStatus.searching) return;
 
-      // Try to fetch a real online+available driver from Firestore
+      // Try to fetch a real online+available+approved driver from Firestore
       DriverModel? realDriver;
       try {
         final snap = await FirebaseFirestore.instance
             .collection('paakan')
             .where('isOnline', isEqualTo: true)
             .where('isAvailable', isEqualTo: true)
-            .limit(5)
+            .limit(10)
             .get()
             .timeout(const Duration(seconds: 5));
 
-        if (snap.docs.isNotEmpty) {
-          final doc = snap.docs.first;
+        for (final doc in snap.docs) {
           final data = Map<String, dynamic>.from(doc.data());
-          data['id'] = doc.id;
-          realDriver = DriverModel.fromMap(data);
-          debugPrint('RideNotifier: Matched real driver: ${realDriver.name}');
+          final vStatus = (data['verificationStatus'] ?? '').toString().trim().toLowerCase();
+          if (vStatus == 'approved' || vStatus == 'verified') {
+            data['id'] = doc.id;
+            realDriver = DriverModel.fromMap(data);
+            debugPrint('RideNotifier: Matched verified Paakan: ${realDriver.name}');
+            break;
+          }
         }
       } catch (e) {
         debugPrint('RideNotifier: Firestore driver fetch failed: $e');

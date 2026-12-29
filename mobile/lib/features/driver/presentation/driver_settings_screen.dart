@@ -66,29 +66,74 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
   }
 
   Future<void> _handleBiometricToggle(bool enable) async {
+    if (kIsWeb) return;
     final bioService = ref.read(biometricServiceProvider);
-    final canAuth = await bioService.canAuthenticate();
 
-    if (!canAuth) {
+    if (!enable) {
+      await bioService.setBiometricLockEnabled(false);
       if (mounted) {
+        setState(() => _biometricLock = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Biometric hardware not available or no fingerprint/face enrolled on this device.'),
-            backgroundColor: Color(0xFFEF4444),
+            content: Text('Biometric Authentication disabled'),
+            backgroundColor: Color(0xFF64748B),
           ),
         );
       }
-      setState(() => _biometricLock = false);
       return;
     }
 
-    await bioService.setBiometricLockEnabled(enable);
+    final availability = await bioService.checkAvailability();
+    if (availability == BiometricAvailability.notSupported) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('This device does not support biometric authentication.'),
+            backgroundColor: Color(0xFFEF4444),
+          ),
+        );
+        setState(() => _biometricLock = false);
+      }
+      return;
+    }
+
+    if (availability == BiometricAvailability.notEnrolled) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No fingerprint or Face ID enrolled. Please enable biometrics in your device Settings first.'),
+            backgroundColor: Color(0xFFF59E0B),
+          ),
+        );
+        setState(() => _biometricLock = false);
+      }
+      return;
+    }
+
+    final verified = await bioService.authenticate(
+      reason: 'Verify your fingerprint or Face ID to enable Biometric Authentication.',
+    );
+
+    if (!verified) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Biometric verification failed or was cancelled. Setting not enabled.'),
+            backgroundColor: Color(0xFFEF4444),
+          ),
+        );
+        setState(() => _biometricLock = false);
+      }
+      return;
+    }
+
+    await bioService.setBiometricLockEnabled(true);
     if (mounted) {
-      setState(() => _biometricLock = enable);
+      setState(() => _biometricLock = true);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(enable ? 'Biometric Lock enabled successfully' : 'Biometric Lock disabled'),
-          backgroundColor: enable ? const Color(0xFF10B981) : const Color(0xFF64748B),
+        const SnackBar(
+          content: Text('Biometric Authentication enabled successfully'),
+          backgroundColor: Color(0xFF10B981),
         ),
       );
     }
@@ -402,15 +447,17 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   onTap: _showChangePasswordDialog,
                   isDark: isDark,
                 ),
-                _divider(isDark),
-                _buildSwitchTile(
-                  icon: Icons.fingerprint_rounded,
-                  title: 'Biometric / PIN Lock',
-                  subtitle: 'Require biometric or PIN to open app',
-                  value: _biometricLock,
-                  onChanged: _handleBiometricToggle,
-                  isDark: isDark,
-                ),
+                if (!kIsWeb) ...[
+                  _divider(isDark),
+                  _buildSwitchTile(
+                    icon: Icons.fingerprint_rounded,
+                    title: 'Biometric Authentication',
+                    subtitle: 'Use your device fingerprint or Face ID to unlock PAYANO.',
+                    value: _biometricLock,
+                    onChanged: _handleBiometricToggle,
+                    isDark: isDark,
+                  ),
+                ],
                 _divider(isDark),
                 _buildActionTile(
                   icon: Icons.devices_rounded,
@@ -595,6 +642,14 @@ class _DriverSettingsScreenState extends ConsumerState<DriverSettingsScreen> {
                   subtitle: 'Share live GPS location with campus rider during active trip',
                   value: _locationSharing,
                   onChanged: _handleLocationSharingToggle,
+                  isDark: isDark,
+                ),
+                _divider(isDark),
+                _buildActionTile(
+                  icon: Icons.privacy_tip_outlined,
+                  title: 'Privacy Policy',
+                  subtitle: 'Read how PAYANO handles your data',
+                  onTap: () => context.push('/privacy-policy'),
                   isDark: isDark,
                 ),
                 _divider(isDark),

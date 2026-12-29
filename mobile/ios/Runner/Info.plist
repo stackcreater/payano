@@ -10,6 +10,8 @@
 	<string>Payano needs camera access to capture verification documents and profile photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Payano needs photo library access to upload verification documents.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Payano uses Face ID to securely unlock your authenticated account.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>upi</string>

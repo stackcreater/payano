@@ -29,6 +29,7 @@ import '../features/driver/presentation/driver_rides_screen.dart';
 import '../features/driver/presentation/driver_profile_screen.dart';
 import '../features/driver/presentation/driver_documents_screen.dart';
 import '../features/driver/presentation/driver_settings_screen.dart';
+import '../features/legal/presentation/privacy_policy_screen.dart';
 import '../features/driver/presentation/captain_upi_registration_screen.dart';
 import '../features/driver/presentation/captain_ride_payment_screen.dart';
 import '../features/wallet/presentation/wallet_screen.dart';
@@ -248,6 +249,7 @@ class AppRouter {
           builder: (_, __) => const SupportScreen(isDriver: false),
         ),
         GoRoute(path: '/settings', builder: (_, __) => const DriverSettingsScreen()),
+        GoRoute(path: '/privacy-policy', builder: (_, __) => const PrivacyPolicyScreen()),
         GoRoute(path: '/admin', builder: (_, __) => const AdminDashboardScreen()),
 
         // ── Tracking ──────────────────────────────────────────────────────

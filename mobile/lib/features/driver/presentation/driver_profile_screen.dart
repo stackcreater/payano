@@ -1041,7 +1041,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                             icon: Icons.shield_outlined,
                             title: 'Terms & Policies',
                             subtitle: 'Terms of service and privacy policy',
-                            onTap: () {},
+                            onTap: () => context.push('/privacy-policy'),
                             isDark: isDark,
                           ),
                           Divider(height: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)),

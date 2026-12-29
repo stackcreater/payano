@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -637,14 +638,22 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 32),
                 child: RichText(
                   textAlign: TextAlign.center,
-                  text: const TextSpan(
+                  text: TextSpan(
                     text: 'By continuing, you agree to our ',
-                    style: TextStyle(color: Colors.black54, fontSize: 12),
+                    style: const TextStyle(color: Colors.black54, fontSize: 12),
                     children: [
-                      TextSpan(text: 'Terms of Service\n', style: TextStyle(color: Color(0xFF2563EB))),
-                      TextSpan(text: 'and '),
-                      TextSpan(text: 'Privacy Policy', style: TextStyle(color: Color(0xFF2563EB))),
-                      TextSpan(text: '.'),
+                      const TextSpan(text: 'Terms of Service\n', style: TextStyle(color: Color(0xFF2563EB))),
+                      const TextSpan(text: 'and '),
+                      TextSpan(
+                        text: 'Privacy Policy',
+                        style: const TextStyle(
+                          color: Color(0xFF2563EB),
+                          decoration: TextDecoration.underline,
+                        ),
+                        recognizer: TapGestureRecognizer()
+                          ..onTap = () => context.push('/privacy-policy'),
+                      ),
+                      const TextSpan(text: '.'),
                     ],
                   ),
                 ),

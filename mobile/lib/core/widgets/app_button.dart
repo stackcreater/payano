@@ -120,6 +120,10 @@ class AppButton extends StatelessWidget {
       ],
     );
 
+    final Color effectiveDisabledBg = (variant == AppButtonVariant.outline || variant == AppButtonVariant.text)
+        ? Colors.transparent
+        : bg.withValues(alpha: isDark ? 0.85 : 0.80);
+
     return SizedBox(
       width: isFullWidth ? double.infinity : null,
       height: height,
@@ -128,7 +132,9 @@ class AppButton extends StatelessWidget {
         style: ElevatedButton.styleFrom(
           backgroundColor: bg,
           foregroundColor: fg,
-          elevation: variant == AppButtonVariant.primary ? 0 : 0,
+          disabledBackgroundColor: effectiveDisabledBg,
+          disabledForegroundColor: fg,
+          elevation: 0,
           shadowColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(50), // ✅ Pill-shaped

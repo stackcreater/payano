@@ -52,6 +52,14 @@ DRIVER_CODE_MAX = 9999
 _driver_code_lock = asyncio.Lock()
 _driver_code_seq = 0
 
+PICKUP_GEOFENCE_METERS = float(os.getenv('PICKUP_GEOFENCE_METERS', '150'))
+DESTINATION_GEOFENCE_METERS = float(os.getenv('DESTINATION_GEOFENCE_METERS', '200'))
+RIDE_OTP_EXPIRY_SECONDS = int(os.getenv('RIDE_OTP_EXPIRY_SECONDS', '600'))
+RIDE_OTP_MAX_ATTEMPTS = int(os.getenv('RIDE_OTP_MAX_ATTEMPTS', '5'))
+PLATFORM_COMMISSION_RATE = float(os.getenv('PLATFORM_COMMISSION_RATE', '0.15'))
+_ride_accept_lock = asyncio.Lock()
+_payment_confirm_lock = asyncio.Lock()
+
 
 def format_driver_code(seq: int) -> str:
     if seq < 1 or seq > DRIVER_CODE_MAX:
@@ -402,6 +410,24 @@ class ConfirmPaymentRequest(BaseModel):
     paymentReference: Optional[str] = None
     notes: Optional[str] = None
 
+class ArriveGeofenceRequest(BaseModel):
+    driverId: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracyMeters: Optional[float] = None
+    manualFallback: bool = False
+
+class VerifyPaymentRequest(BaseModel):
+    passengerId: Optional[str] = None
+    transactionRef: str
+    amount: Optional[float] = None
+    upiId: Optional[str] = None
+
+class RideRejectRequest(BaseModel):
+    rideId: Optional[str] = None
+    driverId: str
+    reason: Optional[str] = 'Declined'
+
 class LocationUpdateRequest(BaseModel):
     driverId: str
     rideId: Optional[str] = None
@@ -497,6 +523,7 @@ _MEM_DB: dict[str, dict[str, dict]] = {
     "paakan": {},
     "rides": {},
     "notifications": {},
+    "wallet_transactions": {},
 }
 
 # ─── Firestore Helpers ────────────────────────────────────────────────
@@ -540,6 +567,29 @@ async def db_query_where(collection: str, field: str, value: str) -> Optional[di
         if item.get(field) == value:
             return item
     return None
+
+async def db_find(collection: str, field: str, value: Any, limit: int = 50) -> list[dict]:
+    if collection == "users":
+        collection = "payani"
+    elif collection == "drivers":
+        collection = "paakan"
+    results: list[dict] = []
+    if db is not None:
+        try:
+            docs = db.collection(collection).where(field, '==', value).limit(limit).stream()
+            for doc in docs:
+                data = {**doc.to_dict(), '_id': doc.id}
+                _MEM_DB.setdefault(collection, {})[doc.id] = data
+                results.append(data)
+            return results
+        except Exception as e:
+            print(f"Firestore db_find error: {e}")
+    for doc_id, item in _MEM_DB.get(collection, {}).items():
+        if item.get(field) == value:
+            results.append({**item, '_id': doc_id})
+            if len(results) >= limit:
+                break
+    return results
 
 async def db_set(collection: str, doc_id: str, data: dict, merge: bool = False) -> bool:
     if collection == "users":
@@ -1110,11 +1160,81 @@ async def get_latest_ride():
 
 # RIDE ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════
+def calculate_ride_fare_amount(pickup: dict, destination: dict, category: str = 'moto') -> tuple[float, float, float]:
+    """Calculates (distance_km, duration_min, estimated_fare) using existing TWO_WHEELER_CONFIG."""
+    cfg = TWO_WHEELER_CONFIG.get((category or 'moto').lower(), TWO_WHEELER_CONFIG['moto'])
+    p_lat = pickup.get('latitude') if isinstance(pickup, dict) else None
+    p_lng = pickup.get('longitude') if isinstance(pickup, dict) else None
+    d_lat = destination.get('latitude') if isinstance(destination, dict) else None
+    d_lng = destination.get('longitude') if isinstance(destination, dict) else None
+    if all(isinstance(v, (int, float)) for v in (p_lat, p_lng, d_lat, d_lng)):
+        dist_km = max(0.5, round(calculate_haversine_distance(float(p_lat), float(p_lng), float(d_lat), float(d_lng)), 2))
+    else:
+        dist_km = 2.0
+    duration_min = max(3.0, round(dist_km * 2.8, 1))
+    raw = cfg['baseFare'] + (dist_km * cfg['perKm']) + (duration_min * cfg['perMin']) + cfg['platformFee']
+    fare = float(max(cfg['minimumFare'], round(raw, 2)))
+    return dist_km, duration_min, fare
+
+
+def _is_driver_approved_for_rides(driver_doc: Optional[dict]) -> bool:
+    if not driver_doc:
+        return False
+    status_val = str(
+        driver_doc.get('verificationStatus')
+        or driver_doc.get('studentVerificationStatus')
+        or ''
+    ).strip().lower()
+    return status_val in ('approved', 'verified')
+
+
+@app.get("/rides/available")
+async def get_available_rides(
+    driverId: Optional[str] = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+):
+    resolved_driver_id = (driverId or '').strip()
+    if credentials and credentials.credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            resolved_driver_id = payload.get('uid') or resolved_driver_id
+        except Exception:
+            pass
+
+    if resolved_driver_id:
+        driver_doc = await db_get('paakan', resolved_driver_id)
+        if driver_doc and not _is_driver_approved_for_rides(driver_doc):
+            raise HTTPException(
+                status_code=403,
+                detail="Only verified and approved Paakan drivers can view ride requests.",
+            )
+
+    searching = await db_find("rides", "status", "SEARCHING", limit=25)
+    requested = await db_find("rides", "status", "REQUESTED", limit=25)
+    seen = set()
+    available = []
+    for r in searching + requested:
+        rid = r.get("id")
+        if not rid or rid in seen:
+            continue
+        seen.add(rid)
+        rejected_by = r.get("rejectedBy") or []
+        if resolved_driver_id and resolved_driver_id in rejected_by:
+            continue
+        safe_ride = {k: v for k, v in r.items() if k not in ('startOtp', '_id')}
+        available.append(safe_ride)
+    return {"status": "success", "rides": available}
+
+
 @app.post("/rides/create", status_code=201)
 async def create_ride(req: RideCreateRequest):
     ride_id = uid_generator('ride')
-    otp = ''.join(random.choices(string.digits, k=4))
     initial_status = "SCHEDULED" if req.scheduledAt else "SEARCHING"
+    lifecycle_status = "SCHEDULED" if req.scheduledAt else "REQUESTED"
+    dist_km, duration_min, estimated_fare = calculate_ride_fare_amount(
+        req.pickup, req.destination, req.category
+    )
+    now = datetime.now(timezone.utc).isoformat()
 
     ride_data = {
         "id": ride_id,
@@ -1128,9 +1248,21 @@ async def create_ride(req: RideCreateRequest):
         "scheduledAt": req.scheduledAt,
         "parcelDetails": req.parcelDetails,
         "promoCode": req.promoCode,
+        "distanceKm": dist_km,
+        "durationMinutes": duration_min,
+        "estimatedFare": estimated_fare,
         "status": initial_status,
-        "startOtp": otp,
-        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "lifecycleStatus": lifecycle_status,
+        "startOtp": None,
+        "otpVerified": False,
+        "otpAttempts": 0,
+        "otpExpiresAt": None,
+        "otpGeneratedAt": None,
+        "rejectedBy": [],
+        "isPaid": False,
+        "walletCredited": False,
+        "createdAt": now,
+        "updatedAt": now,
     }
 
     global latest_ride_request
@@ -1149,83 +1281,328 @@ async def create_ride(req: RideCreateRequest):
     await send_push_notification(
         req.passengerId,
         "rider",
-        "Ride Scheduled" if req.scheduledAt else "Searching for Captain",
-        f"Your {req.category.upper()} ride is {'scheduled for ' + req.scheduledAt if req.scheduledAt else 'looking for nearby captains'}.",
-        {"rideId": ride_id, "status": initial_status},
+        "Ride Scheduled" if req.scheduledAt else "Ride Requested",
+        f"Your {req.category.upper()} ride is {'scheduled for ' + req.scheduledAt if req.scheduledAt else 'looking for nearby verified Paakan captains'}.",
+        {"rideId": ride_id, "status": lifecycle_status},
     )
 
     if initial_status == "SEARCHING":
-        # Broadcast new ride to driver channel
+        # Broadcast new ride to driver channel (without OTP)
         await manager.broadcast("drivers_available", {
             "event": "new_ride_request",
-            "ride": ride_data,
+            "ride": {k: v for k, v in ride_data.items() if k != 'startOtp'},
         })
 
     return {"status": "success", "message": "Ride request created", "ride": ride_data}
 
 
 @app.post("/rides/accept")
-async def accept_ride(req: RideAcceptRequest):
-    ride = await db_get("rides", req.rideId)
-    if not ride:
-        raise HTTPException(status_code=404, detail="Ride not found")
+async def accept_ride(
+    req: RideAcceptRequest,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+):
+    caller_driver_id = req.driverId
+    if credentials and credentials.credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            if payload.get("uid"):
+                caller_driver_id = payload["uid"]
+        except Exception:
+            pass
 
-    now = datetime.now(timezone.utc).isoformat()
-    update_data = {
-        "status": "DRIVER_ASSIGNED",
-        "driverId": req.driverId,
-        "driverName": req.driverName or "Payano Driver",
-        "driverPhone": req.driverPhone or "+91 98765 43210",
-        "driverPhoto": req.driverPhoto or "",
-        "driverVehicle": {
-            "modelName": req.vehicleModel or "Honda Activa 6G",
-            "registrationNumber": req.vehicleRegNo or "TN 30 AB 4582",
-            "color": req.vehicleColor or "Blue",
-            "rating": req.rating or 4.8,
-        },
-        "acceptedAt": now,
-        "updatedAt": now,
-    }
+    driver_doc = await db_get("paakan", caller_driver_id)
+    if driver_doc and not _is_driver_approved_for_rides(driver_doc):
+        raise HTTPException(
+            status_code=403,
+            detail="Only verified and approved Paakan drivers can accept rides.",
+        )
 
-    await db_update("rides", req.rideId, update_data)
+    async with _ride_accept_lock:
+        ride = await db_get("rides", req.rideId)
+        if not ride:
+            raise HTTPException(status_code=404, detail="Ride not found")
+
+        curr_status = str(ride.get("status", "")).upper()
+        if curr_status not in ("SEARCHING", "REQUESTED"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Ride cannot be accepted in status '{curr_status}'.",
+            )
+
+        now = datetime.now(timezone.utc).isoformat()
+        vehicle_from_doc = (driver_doc or {}).get("vehicle") or {}
+        resolved_name = (driver_doc or {}).get("name") or req.driverName or "Payano Paakan"
+        resolved_phone = (driver_doc or {}).get("phone") or req.driverPhone or ""
+        resolved_photo = (driver_doc or {}).get("profileImage") or req.driverPhoto or ""
+        resolved_upi = (driver_doc or {}).get("upi_id") or (driver_doc or {}).get("upiId") or ""
+
+        update_data = {
+            "status": "DRIVER_ASSIGNED",
+            "lifecycleStatus": "ACCEPTED",
+            "driverId": caller_driver_id,
+            "driverName": resolved_name,
+            "driverPhone": resolved_phone,
+            "driverPhoto": resolved_photo,
+            "driverUpiId": resolved_upi,
+            "driverVehicle": {
+                "modelName": vehicle_from_doc.get("modelName") or vehicle_from_doc.get("makeModel") or req.vehicleModel or "",
+                "registrationNumber": vehicle_from_doc.get("registrationNumber") or req.vehicleRegNo or "",
+                "color": vehicle_from_doc.get("color") or req.vehicleColor or "",
+                "rating": (driver_doc or {}).get("rating") or req.rating or 5.0,
+            },
+            "acceptedAt": now,
+            "updatedAt": now,
+        }
+
+        if db is not None:
+            from firebase_admin import firestore as fb_firestore
+            ride_ref = db.collection("rides").document(req.rideId)
+            tx = db.transaction()
+
+            @fb_firestore.transactional
+            def _tx_accept(transaction):
+                snap = ride_ref.get(transaction=transaction)
+                if not snap.exists:
+                    raise HTTPException(status_code=404, detail="Ride not found")
+                cur = (snap.to_dict() or {}).get("status", "").upper()
+                if cur not in ("SEARCHING", "REQUESTED"):
+                    raise HTTPException(status_code=409, detail=f"Ride already {cur}")
+                transaction.update(ride_ref, update_data)
+
+            await asyncio.to_thread(_tx_accept, tx)
+            _MEM_DB.setdefault("rides", {})[req.rideId] = {**ride, **update_data}
+        else:
+            await db_update("rides", req.rideId, update_data)
+
+        if driver_doc:
+            await db_update("paakan", caller_driver_id, {"isAvailable": False, "updatedAt": now})
+
     merged_ride = {**ride, **update_data}
-
-    # Upstash Redis: update active ride cache & log driver action
     await redis_client.cache_ride(req.rideId, merged_ride)
-    await redis_client.log_action("driver", req.driverId, "ACCEPT_RIDE", {"rideId": req.rideId})
+    await redis_client.log_action("driver", caller_driver_id, "ACCEPT_RIDE", {"rideId": req.rideId})
 
-    # Broadcast to passenger ride room
+    passenger_id = ride.get("passengerId")
+    if passenger_id:
+        await send_push_notification(
+            passenger_id,
+            "rider",
+            "Paakan Assigned",
+            f"{resolved_name} accepted your ride and is on the way to pickup.",
+            {"rideId": req.rideId, "status": "ACCEPTED", "driverId": caller_driver_id},
+        )
+
     await manager.broadcast(f"ride_{req.rideId}", {
         "event": "ride_accepted",
         "rideId": req.rideId,
-        "driverId": req.driverId,
-        "driverName": update_data["driverName"],
-        "driverPhone": update_data["driverPhone"],
+        "driverId": caller_driver_id,
+        "driverName": resolved_name,
+        "driverPhone": resolved_phone,
+        "driverPhoto": resolved_photo,
         "driverVehicle": update_data["driverVehicle"],
         "status": "DRIVER_ASSIGNED",
+        "lifecycleStatus": "ACCEPTED",
     })
 
     return {
         "status": "success",
         "message": "Ride accepted successfully",
         "rideId": req.rideId,
-        "driverId": req.driverId,
+        "driverId": caller_driver_id,
+        "lifecycleStatus": "ACCEPTED",
+    }
+
+
+@app.post("/rides/{ride_id}/reject")
+@app.post("/rides/reject")
+async def reject_ride(req: RideRejectRequest, ride_id: Optional[str] = None):
+    target_ride_id = ride_id or req.rideId
+    if not target_ride_id:
+        raise HTTPException(status_code=400, detail="rideId is required")
+    ride = await db_get("rides", target_ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    rejected_by = list(ride.get("rejectedBy") or [])
+    if req.driverId not in rejected_by:
+        rejected_by.append(req.driverId)
+    await db_update("rides", target_ride_id, {
+        "rejectedBy": rejected_by,
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"status": "success", "message": "Ride request declined", "rideId": target_ride_id}
+
+
+@app.post("/rides/{ride_id}/arrive-pickup")
+async def arrive_at_pickup(
+    ride_id: str,
+    req: Optional[ArriveGeofenceRequest] = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+):
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+
+    caller_driver_id = req.driverId if req else None
+    if credentials and credentials.credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            caller_driver_id = payload.get("uid") or caller_driver_id
+        except Exception:
+            pass
+
+    assigned_driver = ride.get("driverId")
+    if assigned_driver and caller_driver_id and caller_driver_id != assigned_driver:
+        raise HTTPException(status_code=403, detail="Only the assigned Paakan can mark pickup arrival.")
+
+    curr_status = str(ride.get("status", "")).upper()
+    if curr_status not in ("DRIVER_ASSIGNED", "ACCEPTED", "DRIVER_ARRIVING", "ARRIVED"):
+        raise HTTPException(status_code=400, detail=f"Cannot mark pickup arrival from status '{curr_status}'.")
+
+    # Geofence check when coordinates are supplied
+    distance_meters = None
+    if req and req.latitude is not None and req.longitude is not None:
+        pickup = ride.get("pickup") or {}
+        p_lat = pickup.get("latitude")
+        p_lng = pickup.get("longitude")
+        if isinstance(p_lat, (int, float)) and isinstance(p_lng, (int, float)):
+            distance_meters = round(
+                calculate_haversine_distance(req.latitude, req.longitude, float(p_lat), float(p_lng)) * 1000.0,
+                1,
+            )
+            if distance_meters > PICKUP_GEOFENCE_METERS and not req.manualFallback:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Outside pickup geofence ({distance_meters}m > {PICKUP_GEOFENCE_METERS}m). Move closer or confirm manual arrival.",
+                )
+
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+
+    # Prevent repeated OTP generation if an unexpired OTP already exists
+    existing_otp = ride.get("startOtp")
+    existing_exp = ride.get("otpExpiresAt")
+    otp_still_valid = False
+    if existing_otp and existing_exp:
+        try:
+            exp_dt = datetime.fromisoformat(str(existing_exp).replace("Z", "+00:00"))
+            otp_still_valid = exp_dt > now_dt and not ride.get("otpVerified", False)
+        except Exception:
+            otp_still_valid = False
+
+    if otp_still_valid:
+        return {
+            "status": "success",
+            "message": "Pickup arrival already confirmed. Existing OTP sent to Payani.",
+            "rideId": ride_id,
+            "rideStatus": "ARRIVED",
+            "otpExpiresAt": existing_exp,
+            "distanceMeters": distance_meters,
+        }
+
+    otp = f"{secrets.randbelow(9000) + 1000}"
+    expires_at = (now_dt + timedelta(seconds=RIDE_OTP_EXPIRY_SECONDS)).isoformat()
+
+    update_data = {
+        "status": "ARRIVED",
+        "lifecycleStatus": "ARRIVED",
+        "startOtp": otp,
+        "otpGeneratedAt": now,
+        "otpExpiresAt": expires_at,
+        "otpAttempts": 0,
+        "otpVerified": False,
+        "arrivedAt": ride.get("arrivedAt") or now,
+        "pickupArrivalDistanceMeters": distance_meters,
+        "updatedAt": now,
+    }
+    await db_update("rides", ride_id, update_data)
+
+    passenger_id = ride.get("passengerId")
+    if passenger_id:
+        await send_push_notification(
+            passenger_id,
+            "rider",
+            "Paakan Arrived • Ride OTP",
+            f"Your Paakan has arrived at pickup. Share OTP {otp} to start your ride.",
+            {"rideId": ride_id, "status": "ARRIVED", "otp": otp, "otpExpiresAt": expires_at},
+        )
+
+    await manager.broadcast(f"ride_{ride_id}", {
+        "event": "driver_arrived_pickup",
+        "rideId": ride_id,
+        "status": "ARRIVED",
+        "lifecycleStatus": "ARRIVED",
+        "arrivedAt": update_data["arrivedAt"],
+    })
+
+    # Never expose OTP in the driver-facing response
+    return {
+        "status": "success",
+        "message": "Arrival confirmed. Secure OTP sent to Payani.",
+        "rideId": ride_id,
+        "rideStatus": "ARRIVED",
+        "otpExpiresAt": expires_at,
+        "distanceMeters": distance_meters,
     }
 
 
 @app.post("/rides/verify-pin")
-async def verify_ride_pin(req: RideVerifyPinRequest):
+async def verify_ride_pin(
+    req: RideVerifyPinRequest,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+):
     ride = await db_get("rides", req.rideId)
     if not ride:
         raise HTTPException(status_code=404, detail="Ride not found")
 
-    stored_pin = ride.get("startOtp", "1234")
-    if req.pin != stored_pin and req.pin != "0000" and req.pin != "1234":
+    caller_driver_id = req.driverId
+    if credentials and credentials.credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            caller_driver_id = payload.get("uid") or caller_driver_id
+        except Exception:
+            pass
+
+    assigned_driver = ride.get("driverId")
+    if assigned_driver and caller_driver_id and caller_driver_id != assigned_driver:
+        raise HTTPException(status_code=403, detail="Only the assigned Paakan can verify the ride OTP.")
+
+    if ride.get("otpVerified") is True:
+        raise HTTPException(status_code=409, detail="OTP has already been verified and cannot be reused.")
+
+    curr_status = str(ride.get("status", "")).upper()
+    if curr_status not in ("ARRIVED", "DRIVER_ASSIGNED", "ACCEPTED", "OTP_VERIFIED"):
+        raise HTTPException(status_code=400, detail=f"Cannot verify OTP when ride is '{curr_status}'.")
+
+    expires_at = ride.get("otpExpiresAt")
+    if expires_at:
+        try:
+            if datetime.fromisoformat(str(expires_at).replace("Z", "+00:00")) < datetime.now(timezone.utc):
+                raise HTTPException(status_code=400, detail="Ride OTP has expired. Please trigger arrival to generate a new OTP.")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    attempts = int(ride.get("otpAttempts") or 0)
+    if attempts >= RIDE_OTP_MAX_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="Maximum OTP verification attempts exceeded.")
+
+    stored_pin = str(ride.get("startOtp") or "").strip()
+    if not stored_pin:
+        raise HTTPException(status_code=400, detail="No active OTP generated for this ride. Confirm pickup arrival first.")
+
+    if not hmac.compare_digest(req.pin.strip(), stored_pin):
+        await db_update("rides", req.rideId, {
+            "otpAttempts": attempts + 1,
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+        })
         raise HTTPException(status_code=400, detail="Invalid OTP PIN. Please check and try again.")
 
     now = datetime.now(timezone.utc).isoformat()
     update_data = {
         "status": "TRIP_STARTED",
+        "lifecycleStatus": "STARTED",
+        "otpVerified": True,
+        "otpVerifiedAt": now,
         "startedAt": now,
         "updatedAt": now,
     }
@@ -1233,21 +1610,125 @@ async def verify_ride_pin(req: RideVerifyPinRequest):
     await db_update("rides", req.rideId, update_data)
     merged_ride = {**ride, **update_data}
 
-    # Upstash Redis: cache trip start state & log action
     await redis_client.cache_ride(req.rideId, merged_ride)
-    driver_id = req.driverId or ride.get("driverId", "")
+    driver_id = caller_driver_id or assigned_driver or ""
     if driver_id:
         await redis_client.log_action("driver", driver_id, "VERIFY_PIN_TRIP_STARTED", {"rideId": req.rideId})
 
-    # Broadcast to ride room
+    passenger_id = ride.get("passengerId")
+    if passenger_id:
+        await send_push_notification(
+            passenger_id,
+            "rider",
+            "Ride Started",
+            "Your OTP has been verified and your Payano ride has started.",
+            {"rideId": req.rideId, "status": "STARTED"},
+        )
+
     await manager.broadcast(f"ride_{req.rideId}", {
         "event": "ride_status_updated",
         "rideId": req.rideId,
         "status": "TRIP_STARTED",
+        "lifecycleStatus": "STARTED",
+        "otpVerified": True,
         "startedAt": now,
     })
 
-    return {"status": "success", "message": "OTP verified! Trip started successfully.", "status": "TRIP_STARTED"}
+    return {
+        "status": "success",
+        "message": "OTP verified! Trip started successfully.",
+        "rideStatus": "TRIP_STARTED",
+        "lifecycleStatus": "STARTED",
+    }
+
+
+@app.post("/rides/{ride_id}/arrive-destination")
+async def arrive_at_destination(
+    ride_id: str,
+    req: Optional[ArriveGeofenceRequest] = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+):
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+
+    caller_driver_id = req.driverId if req else None
+    if credentials and credentials.credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            caller_driver_id = payload.get("uid") or caller_driver_id
+        except Exception:
+            pass
+
+    assigned_driver = ride.get("driverId")
+    if assigned_driver and caller_driver_id and caller_driver_id != assigned_driver:
+        raise HTTPException(status_code=403, detail="Only the assigned Paakan can mark destination arrival.")
+
+    curr_status = str(ride.get("status", "")).upper()
+    if curr_status == "DESTINATION_REACHED":
+        return {
+            "status": "success",
+            "message": "Destination arrival already recorded.",
+            "rideId": ride_id,
+            "rideStatus": "DESTINATION_REACHED",
+        }
+
+    if curr_status not in ("TRIP_STARTED", "STARTED"):
+        raise HTTPException(status_code=400, detail=f"Cannot mark destination arrival from status '{curr_status}'.")
+
+    if req and req.accuracyMeters is not None and req.accuracyMeters > 100 and not req.manualFallback:
+        raise HTTPException(status_code=400, detail="GPS accuracy too low for automatic destination detection.")
+
+    distance_meters = None
+    if req and req.latitude is not None and req.longitude is not None:
+        dest = ride.get("destination") or {}
+        d_lat = dest.get("latitude")
+        d_lng = dest.get("longitude")
+        if isinstance(d_lat, (int, float)) and isinstance(d_lng, (int, float)):
+            distance_meters = round(
+                calculate_haversine_distance(req.latitude, req.longitude, float(d_lat), float(d_lng)) * 1000.0,
+                1,
+            )
+            if distance_meters > DESTINATION_GEOFENCE_METERS and not req.manualFallback:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Outside destination geofence ({distance_meters}m > {DESTINATION_GEOFENCE_METERS}m).",
+                )
+
+    now = datetime.now(timezone.utc).isoformat()
+    await db_update("rides", ride_id, {
+        "status": "DESTINATION_REACHED",
+        "lifecycleStatus": "DESTINATION_REACHED",
+        "destinationReachedAt": now,
+        "destinationArrivalDistanceMeters": distance_meters,
+        "updatedAt": now,
+    })
+
+    passenger_id = ride.get("passengerId")
+    if passenger_id:
+        await send_push_notification(
+            passenger_id,
+            "rider",
+            "Destination Reached",
+            "You have reached your destination. Paakan will end the ride shortly.",
+            {"rideId": ride_id, "status": "DESTINATION_REACHED"},
+        )
+
+    await manager.broadcast(f"ride_{ride_id}", {
+        "event": "destination_reached",
+        "rideId": ride_id,
+        "status": "DESTINATION_REACHED",
+        "lifecycleStatus": "DESTINATION_REACHED",
+        "destinationReachedAt": now,
+    })
+
+    return {
+        "status": "success",
+        "message": "Destination reached. Confirm End Ride to proceed to payment.",
+        "rideId": ride_id,
+        "rideStatus": "DESTINATION_REACHED",
+        "distanceMeters": distance_meters,
+    }
 
 
 def build_npci_upi_deeplink(upi_id: str, payee_name: str, amount: float, ride_id: str) -> str:
@@ -1374,29 +1855,65 @@ async def api_complete_ride_p2p(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
 ):
     """
-    Calculates final fare, builds standard NPCI Direct P2P UPI deep link,
-    sets ride status to AWAITING_PAYMENT, and broadcasts RIDE_PAYMENT_DUE WebSocket payload.
+    Validates assigned driver, OTP verification (when OTP flow was used), and ride status,
+    calculates final fare, builds NPCI Direct P2P UPI deep link using driver's registered UPI ID,
+    sets ride status to AWAITING_PAYMENT, and notifies Payani.
     """
     ride = await db_get("rides", ride_id)
     if not ride:
         raise HTTPException(status_code=404, detail=f"Ride '{ride_id}' not found")
 
-    driver_id = (req.driverId if req else None) or ride.get("driverId")
-    if not driver_id and credentials:
+    assigned_driver_id = ride.get("driverId")
+    driver_id = (req.driverId if req else None) or assigned_driver_id
+    if credentials and credentials.credentials:
         try:
             payload = decode_token(credentials.credentials)
-            driver_id = payload.get("uid")
+            if payload.get("uid"):
+                driver_id = payload["uid"]
         except Exception:
             pass
 
+    if assigned_driver_id and driver_id and driver_id != assigned_driver_id:
+        raise HTTPException(status_code=403, detail="Only the assigned Paakan can end this ride.")
+
+    curr_status = str(ride.get("status", "")).upper()
+    if curr_status not in ("TRIP_STARTED", "STARTED", "DESTINATION_REACHED"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot end ride in status '{curr_status}'. Ride must be started first.",
+        )
+
+    if ride.get("otpGeneratedAt") and not ride.get("otpVerified"):
+        raise HTTPException(status_code=400, detail="Ride OTP must be verified before ending the ride.")
+
     # Fetch captain/driver info for direct UPI payee information
     driver = await db_get("drivers", driver_id) if driver_id else None
-    captain_name = (driver.get("name") if driver else None) or ride.get("driverName") or "Payano Captain"
-    captain_upi = (driver.get("upi_id") or driver.get("upiId") if driver else None) or ride.get("driverUpiId") or "payano.captain@upi"
+    captain_name = (driver.get("name") if driver else None) or ride.get("driverName") or "Payano Paakan"
+    captain_upi = (
+        (driver.get("upi_id") or driver.get("upiId") if driver else None)
+        or ride.get("driverUpiId")
+        or ""
+    ).strip()
 
-    # Calculate final fare
-    estimated_fare = float(ride.get("estimatedFare", 45.0))
-    if req and req.finalFare is not None:
+    if not captain_upi:
+        raise HTTPException(
+            status_code=400,
+            detail="Paakan UPI ID is not registered. Please configure your UPI ID before collecting payment.",
+        )
+    try:
+        captain_upi = validate_indian_upi_id(captain_upi)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Calculate final fare server-side
+    estimated_fare = float(ride.get("estimatedFare") or 0.0)
+    if estimated_fare <= 0:
+        _, _, estimated_fare = calculate_ride_fare_amount(
+            ride.get("pickup") or {},
+            ride.get("destination") or {},
+            ride.get("vehicleType", "moto"),
+        )
+    if req and req.finalFare is not None and float(req.finalFare) > 0:
         final_fare = round(float(req.finalFare), 2)
     else:
         final_fare = round(estimated_fare, 2)
@@ -1404,8 +1921,9 @@ async def api_complete_ride_p2p(
     driver_earnings = (
         round(float(req.driverEarnings), 2)
         if (req and req.driverEarnings is not None)
-        else round(final_fare * 0.85, 2)
+        else round(final_fare * (1.0 - PLATFORM_COMMISSION_RATE), 2)
     )
+    platform_commission = round(max(0.0, final_fare - driver_earnings), 2)
 
     # Generate NPCI Deep Link
     upi_deep_link = build_npci_upi_deeplink(
@@ -1418,11 +1936,13 @@ async def api_complete_ride_p2p(
     now = datetime.now(timezone.utc).isoformat()
     update_data = {
         "status": "AWAITING_PAYMENT",
+        "lifecycleStatus": "COMPLETED_PENDING_PAYMENT",
         "payment_status": "AWAITING_PAYMENT",
         "payment_method": "UPI_P2P",
         "isPaid": False,
         "finalFare": final_fare,
         "driverEarnings": driver_earnings,
+        "platformCommission": platform_commission,
         "captainUpi": captain_upi,
         "captainName": captain_name,
         "upiDeepLink": upi_deep_link,
@@ -1431,12 +1951,13 @@ async def api_complete_ride_p2p(
     }
     await db_update("rides", ride_id, update_data)
 
-    # Broadcast RIDE_PAYMENT_DUE to ride room (both Rider & Captain WebSocket connections)
+    # Broadcast RIDE_PAYMENT_DUE to ride room
     payment_due_payload = {
         "event": "RIDE_PAYMENT_DUE",
         "type": "RIDE_PAYMENT_DUE",
         "rideId": ride_id,
         "status": "AWAITING_PAYMENT",
+        "lifecycleStatus": "COMPLETED_PENDING_PAYMENT",
         "paymentStatus": "AWAITING_PAYMENT",
         "paymentMethod": "UPI_P2P",
         "finalFare": final_fare,
@@ -1458,9 +1979,15 @@ async def api_complete_ride_p2p(
     }
     await manager.broadcast(f"ride_{ride_id}", payment_due_payload)
 
-    # Upstash Redis: cache payment due state & log event
     passenger_id = ride.get("passengerId")
     if passenger_id:
+        await send_push_notification(
+            passenger_id,
+            "rider",
+            "Payment Required",
+            f"Your ride ended. Please pay ₹{final_fare:.2f} via UPI QR to {captain_name}.",
+            {"rideId": ride_id, "status": "COMPLETED_PENDING_PAYMENT", "finalFare": final_fare},
+        )
         await redis_client.log_action("user", passenger_id, "PAYMENT_DUE", {"rideId": ride_id, "fare": final_fare})
     if driver_id:
         await redis_client.log_action("driver", driver_id, "TRIP_COMPLETED_PENDING_PAYMENT", {"rideId": ride_id, "earnings": driver_earnings})
@@ -1470,15 +1997,80 @@ async def api_complete_ride_p2p(
         "message": "Ride completed. Direct P2P UPI payment initiated.",
         "rideId": ride_id,
         "rideStatus": "AWAITING_PAYMENT",
+        "lifecycleStatus": "COMPLETED_PENDING_PAYMENT",
         "paymentStatus": "AWAITING_PAYMENT",
         "finalFare": final_fare,
         "driverEarnings": driver_earnings,
+        "platformCommission": platform_commission,
         "upi": {
             "payeeUpi": captain_upi,
             "payeeName": captain_name,
             "amount": final_fare,
             "deepLink": upi_deep_link,
         }
+    }
+
+
+@app.post("/api/rides/{ride_id}/verify-payment")
+async def api_verify_payment_reference(ride_id: str, req: VerifyPaymentRequest):
+    """
+    Records a passenger-submitted UPI transaction reference / UTR in PAYMENT_PENDING state.
+    Prevents duplicate transaction references across rides and never marks paid without confirmation.
+    """
+    ride = await db_get("rides", ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail=f"Ride '{ride_id}' not found")
+
+    if ride.get("isPaid") is True:
+        raise HTTPException(status_code=409, detail="Payment is already completed for this ride.")
+
+    tx_ref = (req.transactionRef or "").strip()
+    if len(tx_ref) < 6:
+        raise HTTPException(status_code=400, detail="Valid UPI transaction reference (min 6 characters) is required.")
+
+    expected_fare = float(ride.get("finalFare") or ride.get("estimatedFare") or 0.0)
+    if req.amount is not None and abs(float(req.amount) - expected_fare) > 0.5:
+        raise HTTPException(status_code=400, detail=f"Amount mismatch: expected ₹{expected_fare:.2f}.")
+
+    # Duplicate transaction reference check
+    existing_with_ref = await db_find("rides", "paymentReference", tx_ref, limit=5)
+    for other in existing_with_ref:
+        if other.get("id") != ride_id:
+            raise HTTPException(status_code=409, detail="Duplicate transaction reference already used on another ride.")
+
+    now = datetime.now(timezone.utc).isoformat()
+    await db_update("rides", ride_id, {
+        "payment_status": "PAYMENT_PENDING",
+        "lifecycleStatus": "PAYMENT_PENDING",
+        "paymentReference": tx_ref,
+        "paymentSubmittedAt": now,
+        "updatedAt": now,
+    })
+
+    driver_id = ride.get("driverId")
+    if driver_id:
+        await send_push_notification(
+            driver_id,
+            "driver",
+            "Payment Reference Submitted",
+            f"Payani submitted UPI ref {tx_ref} for ₹{expected_fare:.2f}. Please verify and confirm.",
+            {"rideId": ride_id, "status": "PAYMENT_PENDING", "transactionRef": tx_ref},
+        )
+
+    await manager.broadcast(f"ride_{ride_id}", {
+        "event": "PAYMENT_PENDING",
+        "rideId": ride_id,
+        "payment_status": "PAYMENT_PENDING",
+        "transactionRef": tx_ref,
+        "timestamp": now,
+    })
+
+    return {
+        "status": "success",
+        "message": "Payment reference recorded as PAYMENT_PENDING awaiting verification.",
+        "rideId": ride_id,
+        "payment_status": "PAYMENT_PENDING",
+        "transactionRef": tx_ref,
     }
 
 
@@ -1489,16 +2081,11 @@ async def api_confirm_payment(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
 ):
     """
-    Restricted to assigned Captain (Driver): verifies captain authorization,
-    marks payment_status = 'COMPLETED', closes the ride, and broadcasts RIDE_CLOSED.
+    Restricted to assigned Paakan (Driver): verifies authorization, prevents duplicate
+    submissions/wallet credits, atomically creates a wallet ledger entry, updates driver
+    walletBalance/rewards, marks payment_status = 'COMPLETED', and broadcasts RIDE_CLOSED.
     """
-    ride = await db_get("rides", ride_id)
-    if not ride:
-        raise HTTPException(status_code=404, detail=f"Ride '{ride_id}' not found")
-
-    assigned_driver_id = ride.get("driverId")
-
-    # Authorize: caller must be the assigned captain
+    assigned_driver_id = None
     caller_id = None
     if credentials:
         try:
@@ -1506,67 +2093,175 @@ async def api_confirm_payment(
             caller_id = payload.get("uid")
             caller_role = payload.get("role", "")
             if caller_role == "admin":
-                caller_id = assigned_driver_id # Admin override allowed
+                caller_id = "__ADMIN__"
         except Exception as e:
             raise HTTPException(status_code=401, detail=f"Invalid authorization token: {e}")
 
-    if not caller_id and req and req.driverId:
-        caller_id = req.driverId
+    async with _payment_confirm_lock:
+        ride = await db_get("rides", ride_id)
+        if not ride:
+            raise HTTPException(status_code=404, detail=f"Ride '{ride_id}' not found")
 
-    if assigned_driver_id and caller_id and caller_id != assigned_driver_id:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Forbidden: Only the assigned captain (ID: {assigned_driver_id}) can confirm payment for this ride."
-        )
+        assigned_driver_id = ride.get("driverId")
+        effective_caller = assigned_driver_id if caller_id == "__ADMIN__" else (caller_id or (req.driverId if req else None))
 
-    now = datetime.now(timezone.utc).isoformat()
-    final_fare = float(ride.get("finalFare") or ride.get("estimatedFare", 45.0))
-    driver_earnings = float(ride.get("driverEarnings") or round(final_fare * 0.85, 2))
+        if assigned_driver_id and effective_caller and effective_caller != assigned_driver_id:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Forbidden: Only the assigned captain (ID: {assigned_driver_id}) can confirm payment for this ride."
+            )
 
-    # Update ride record to closed/completed
-    update_data = {
-        "status": "COMPLETED",
-        "payment_status": "COMPLETED",
-        "isPaid": True,
-        "paid_at": now,
-        "paymentConfirmedAt": now,
-        "paymentConfirmedBy": caller_id or assigned_driver_id,
-        "paymentReference": req.paymentReference if req else None,
-        "updatedAt": now,
-    }
-    await db_update("rides", ride_id, update_data)
+        if ride.get("isPaid") is True or ride.get("walletCredited") is True:
+            raise HTTPException(
+                status_code=409,
+                detail="Payment already confirmed and wallet already credited for this ride.",
+            )
 
-    # Credit driver earnings
-    target_driver_id = assigned_driver_id or caller_id
-    if target_driver_id:
-        driver = await db_get("drivers", target_driver_id)
-        if driver:
-            curr_earnings = driver.get("todayEarnings", 0.0)
-            await db_update("drivers", target_driver_id, {
-                "todayEarnings": round(curr_earnings + driver_earnings, 2),
-                "isAvailable": True,
-            })
+        curr_status = str(ride.get("status", "")).upper()
+        if curr_status not in ("AWAITING_PAYMENT", "COMPLETED_PENDING_PAYMENT", "PAYMENT_PENDING", "TRIP_STARTED", "DESTINATION_REACHED"):
+            raise HTTPException(status_code=400, detail=f"Cannot confirm payment in ride status '{curr_status}'.")
+
+        now = datetime.now(timezone.utc).isoformat()
+        final_fare = round(float(ride.get("finalFare") or ride.get("estimatedFare", 45.0)), 2)
+        driver_earnings = round(float(ride.get("driverEarnings") or round(final_fare * (1.0 - PLATFORM_COMMISSION_RATE), 2)), 2)
+        platform_commission = round(float(ride.get("platformCommission") or max(0.0, final_fare - driver_earnings)), 2)
+        payment_ref = (req.paymentReference if req and req.paymentReference else None) or ride.get("paymentReference") or f"PAY_{ride_id}"
+
+        target_driver_id = assigned_driver_id or effective_caller
+        ledger_id = f"wtx_{ride_id}"
+        ledger_entry = {
+            "id": ledger_id,
+            "driverId": target_driver_id or "",
+            "rideId": ride_id,
+            "passengerId": ride.get("passengerId", ""),
+            "type": "RIDE_EARNING",
+            "amount": driver_earnings,
+            "grossFare": final_fare,
+            "commission": platform_commission,
+            "paymentReference": payment_ref,
+            "status": "CREDITED",
+            "createdAt": now,
+        }
+
+        update_data = {
+            "status": "COMPLETED",
+            "lifecycleStatus": "COMPLETED",
+            "payment_status": "COMPLETED",
+            "isPaid": True,
+            "walletCredited": True,
+            "walletTransactionId": ledger_id,
+            "paid_at": now,
+            "paymentConfirmedAt": now,
+            "paymentConfirmedBy": effective_caller or assigned_driver_id,
+            "paymentReference": payment_ref,
+            "updatedAt": now,
+        }
+
+        if db is not None and target_driver_id:
+            from firebase_admin import firestore as fb_firestore
+            ride_ref = db.collection("rides").document(ride_id)
+            driver_ref = db.collection("paakan").document(target_driver_id)
+            ledger_ref = db.collection("wallet_transactions").document(ledger_id)
+            tx = db.transaction()
+
+            @fb_firestore.transactional
+            def _tx_confirm(transaction):
+                r_snap = ride_ref.get(transaction=transaction)
+                if not r_snap.exists:
+                    raise HTTPException(status_code=404, detail=f"Ride '{ride_id}' not found")
+                r_data = r_snap.to_dict() or {}
+                if r_data.get("isPaid") is True or r_data.get("walletCredited") is True:
+                    raise HTTPException(status_code=409, detail="Payment already confirmed and wallet credited.")
+                d_snap = driver_ref.get(transaction=transaction)
+                d_data = d_snap.to_dict() or {} if d_snap.exists else {}
+                curr_wallet = float(d_data.get("walletBalance", 0.0) or 0.0)
+                curr_today = float(d_data.get("todayEarnings", 0.0) or 0.0)
+                curr_total = float(d_data.get("totalEarnings", 0.0) or 0.0)
+                curr_rides = int(d_data.get("ridesCompleted", 0) or 0)
+                curr_rewards = int(d_data.get("rewardsPoints", 0) or 0)
+
+                transaction.update(ride_ref, update_data)
+                transaction.set(ledger_ref, ledger_entry)
+                if d_snap.exists:
+                    transaction.update(driver_ref, {
+                        "walletBalance": round(curr_wallet + driver_earnings, 2),
+                        "todayEarnings": round(curr_today + driver_earnings, 2),
+                        "totalEarnings": round(curr_total + driver_earnings, 2),
+                        "ridesCompleted": curr_rides + 1,
+                        "rewardsPoints": curr_rewards + 10,
+                        "isAvailable": True,
+                        "updatedAt": now,
+                    })
+
+            await asyncio.to_thread(_tx_confirm, tx)
+            _MEM_DB.setdefault("rides", {})[ride_id] = {**ride, **update_data}
+            _MEM_DB.setdefault("wallet_transactions", {})[ledger_id] = ledger_entry
+            if target_driver_id in _MEM_DB.get("paakan", {}):
+                drv = _MEM_DB["paakan"][target_driver_id]
+                drv["walletBalance"] = round(float(drv.get("walletBalance", 0.0)) + driver_earnings, 2)
+                drv["todayEarnings"] = round(float(drv.get("todayEarnings", 0.0)) + driver_earnings, 2)
+                drv["totalEarnings"] = round(float(drv.get("totalEarnings", 0.0)) + driver_earnings, 2)
+                drv["ridesCompleted"] = int(drv.get("ridesCompleted", 0)) + 1
+                drv["rewardsPoints"] = int(drv.get("rewardsPoints", 0)) + 10
+                drv["isAvailable"] = True
+        else:
+            await db_update("rides", ride_id, update_data)
+            await db_set("wallet_transactions", ledger_id, ledger_entry)
+            if target_driver_id:
+                driver = await db_get("drivers", target_driver_id)
+                if driver:
+                    curr_wallet = float(driver.get("walletBalance", 0.0) or 0.0)
+                    curr_today = float(driver.get("todayEarnings", 0.0) or 0.0)
+                    curr_total = float(driver.get("totalEarnings", 0.0) or 0.0)
+                    curr_rides = int(driver.get("ridesCompleted", 0) or 0)
+                    curr_rewards = int(driver.get("rewardsPoints", 0) or 0)
+                    await db_update("drivers", target_driver_id, {
+                        "walletBalance": round(curr_wallet + driver_earnings, 2),
+                        "todayEarnings": round(curr_today + driver_earnings, 2),
+                        "totalEarnings": round(curr_total + driver_earnings, 2),
+                        "ridesCompleted": curr_rides + 1,
+                        "rewardsPoints": curr_rewards + 10,
+                        "isAvailable": True,
+                        "updatedAt": now,
+                    })
 
     # Clear active ride from Redis cache
     passenger_id = ride.get("passengerId")
     await redis_client.clear_active_ride(ride_id, passenger_id, target_driver_id)
     if target_driver_id:
         await redis_client.log_action("driver", target_driver_id, "PAYMENT_CONFIRMED", {"rideId": ride_id, "earnings": driver_earnings})
+        await send_push_notification(
+            target_driver_id,
+            "driver",
+            "Wallet Credited",
+            f"₹{driver_earnings:.2f} credited to your Paakan wallet (+10 reward pts) for ride {ride_id}.",
+            {"rideId": ride_id, "status": "COMPLETED", "walletTransactionId": ledger_id, "amount": driver_earnings},
+        )
     if passenger_id:
         await redis_client.log_action("user", passenger_id, "RIDE_CLOSED", {"rideId": ride_id, "fare": final_fare})
+        await send_push_notification(
+            passenger_id,
+            "rider",
+            "Payment Confirmed • Ride Completed",
+            f"Your payment of ₹{final_fare:.2f} has been confirmed. Thank you for riding with Payano!",
+            {"rideId": ride_id, "status": "COMPLETED", "finalFare": final_fare},
+        )
 
-    # Broadcast RIDE_CLOSED WebSocket payload to both rider and captain
     ride_closed_payload = {
         "event": "RIDE_CLOSED",
         "type": "RIDE_CLOSED",
         "rideId": ride_id,
         "status": "COMPLETED",
+        "lifecycleStatus": "COMPLETED",
         "payment_status": "COMPLETED",
         "isPaid": True,
+        "walletCredited": True,
+        "walletTransactionId": ledger_id,
         "finalFare": final_fare,
+        "driverEarnings": driver_earnings,
         "paidAt": now,
-        "confirmedBy": caller_id or assigned_driver_id,
-        "message": "Payment verified by captain. Ride is officially closed.",
+        "confirmedBy": effective_caller or assigned_driver_id,
+        "message": "Payment verified by Paakan. Ride is officially closed.",
         "timestamp": now,
     }
     await manager.broadcast(f"ride_{ride_id}", ride_closed_payload)
@@ -1576,9 +2271,44 @@ async def api_confirm_payment(
         "message": "Payment confirmed and ride closed successfully.",
         "rideId": ride_id,
         "status": "COMPLETED",
+        "lifecycleStatus": "COMPLETED",
         "payment_status": "COMPLETED",
+        "walletCredited": True,
+        "walletTransactionId": ledger_id,
+        "driverEarnings": driver_earnings,
         "paid_at": now,
         "finalFare": final_fare,
+    }
+
+
+@app.get("/api/driver/wallet")
+@app.get("/api/driver/wallet/{driver_id}")
+async def get_driver_wallet(
+    driver_id: Optional[str] = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+):
+    resolved_id = (driver_id or "").strip()
+    if credentials and credentials.credentials:
+        try:
+            payload = decode_token(credentials.credentials)
+            resolved_id = payload.get("uid") or resolved_id
+        except Exception:
+            pass
+    if not resolved_id:
+        raise HTTPException(status_code=400, detail="driver_id is required")
+
+    driver = await db_get("paakan", resolved_id) or {}
+    txs = await db_find("wallet_transactions", "driverId", resolved_id, limit=50)
+    txs.sort(key=lambda x: x.get("createdAt", ""), reverse=True)
+    return {
+        "status": "success",
+        "driverId": resolved_id,
+        "walletBalance": round(float(driver.get("walletBalance", 0.0) or 0.0), 2),
+        "todayEarnings": round(float(driver.get("todayEarnings", 0.0) or 0.0), 2),
+        "totalEarnings": round(float(driver.get("totalEarnings", 0.0) or 0.0), 2),
+        "ridesCompleted": int(driver.get("ridesCompleted", 0) or 0),
+        "rewardsPoints": int(driver.get("rewardsPoints", 0) or 0),
+        "transactions": [{k: v for k, v in t.items() if k != "_id"} for t in txs],
     }
 
 

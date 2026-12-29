@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -7,24 +8,50 @@ final biometricServiceProvider = Provider<BiometricService>((ref) {
   return BiometricService();
 });
 
+enum BiometricAvailability {
+  available,
+  notSupported,
+  notEnrolled,
+}
+
 class BiometricService {
   final LocalAuthentication _auth = LocalAuthentication();
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
   static const String _prefBiometricKey = 'payano_biometric_enabled';
 
-  /// Check if device hardware supports biometrics and has enrolled fingerprints / face
-  Future<bool> canAuthenticate() async {
+  /// Biometric authentication is restricted strictly to Android and iOS.
+  bool get isPlatformSupported =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  /// Check hardware support and whether biometrics (fingerprint / Face ID) are enrolled.
+  Future<BiometricAvailability> checkAvailability() async {
+    if (!isPlatformSupported) return BiometricAvailability.notSupported;
     try {
-      final bool canAuthenticateWithBiometrics = await _auth.canCheckBiometrics;
-      final bool canAuthenticate = canAuthenticateWithBiometrics || await _auth.isDeviceSupported();
-      return canAuthenticate;
+      final bool canCheck = await _auth.canCheckBiometrics;
+      final bool deviceSupported = await _auth.isDeviceSupported();
+      if (!canCheck && !deviceSupported) {
+        return BiometricAvailability.notSupported;
+      }
+      final available = await _auth.getAvailableBiometrics();
+      if (available.isEmpty) {
+        return BiometricAvailability.notEnrolled;
+      }
+      return BiometricAvailability.available;
     } catch (e) {
-      debugPrint('[BiometricService] Error checking support: $e');
-      return false;
+      debugPrint('[BiometricService] Error checking availability: $e');
+      return BiometricAvailability.notSupported;
     }
   }
 
-  /// Check available biometric types (e.g. fingerprint, face)
+  Future<bool> canAuthenticate() async {
+    return (await checkAvailability()) == BiometricAvailability.available;
+  }
+
+  /// Check available biometric types (e.g. fingerprint, face).
   Future<List<BiometricType>> getAvailableBiometrics() async {
+    if (!isPlatformSupported) return [];
     try {
       return await _auth.getAvailableBiometrics();
     } catch (e) {
@@ -33,33 +60,40 @@ class BiometricService {
     }
   }
 
-  /// Prompt biometric / device lock authentication
-  Future<bool> authenticate({String reason = 'Authenticate to access Payano security settings'}) async {
+  /// Prompt native OS biometric authentication (Android Fingerprint / iOS Face ID or Touch ID).
+  Future<bool> authenticate({
+    String reason = 'Use your device fingerprint or Face ID to unlock PAYANO.',
+  }) async {
+    if (!isPlatformSupported) return false;
     try {
-      final supported = await canAuthenticate();
-      if (!supported) {
-        debugPrint('[BiometricService] Biometrics not supported on this device');
+      final availability = await checkAvailability();
+      if (availability != BiometricAvailability.available) {
+        debugPrint('[BiometricService] Biometrics unavailable: $availability');
         return false;
       }
 
-      final authenticated = await _auth.authenticate(
+      return await _auth.authenticate(
         localizedReason: reason,
         options: const AuthenticationOptions(
           stickyAuth: true,
-          biometricOnly: false,
+          biometricOnly: true,
           useErrorDialogs: true,
         ),
       );
-      return authenticated;
     } catch (e) {
       debugPrint('[BiometricService] Authentication failed or cancelled: $e');
       return false;
     }
   }
 
-  /// Get stored preference
+  /// Read biometric-enabled preference from secure platform storage.
   Future<bool> isBiometricLockEnabled() async {
+    if (!isPlatformSupported) return false;
     try {
+      final secureVal = await _secureStorage.read(key: _prefBiometricKey);
+      if (secureVal != null) {
+        return secureVal == 'true';
+      }
       final prefs = await SharedPreferences.getInstance();
       return prefs.getBool(_prefBiometricKey) ?? false;
     } catch (_) {
@@ -67,12 +101,17 @@ class BiometricService {
     }
   }
 
-  /// Save preference
+  /// Save biometric-enabled preference in secure platform storage.
   Future<void> setBiometricLockEnabled(bool enabled) async {
+    if (!isPlatformSupported) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_prefBiometricKey, enabled);
+      if (enabled) {
+        await _secureStorage.write(key: _prefBiometricKey, value: 'true');
+      } else {
+        await _secureStorage.delete(key: _prefBiometricKey);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_prefBiometricKey);
+      }
     } catch (_) {}
   }
 }
-

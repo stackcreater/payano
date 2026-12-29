@@ -41,18 +41,19 @@ class _CaptainRidePaymentScreenState
     if (widget.upiUri != null && widget.upiUri!.isNotEmpty) {
       return widget.upiUri!;
     }
-    // Fallback: build standard NPCI deep link
     final user = ref.read(authServiceProvider).currentUser;
-    final captainUpi = user?.email.contains('@') == false
-        ? '${user?.name.toLowerCase().replaceAll(' ', '')}@okaxis'
-        : 'ravi.captain@okaxis';
-    final captainName = Uri.encodeComponent(user?.name ?? 'Payano Captain');
+    final captainUpi = (user?.upiId ?? '').trim();
+    if (captainUpi.isEmpty) {
+      return '';
+    }
+    final captainName = Uri.encodeComponent(user?.name ?? 'Payano Paakan');
     final amount = widget.fare.toStringAsFixed(2);
     final note = Uri.encodeComponent('Payano Ride ${widget.rideId}');
     return 'upi://pay?pa=$captainUpi&pn=$captainName&am=$amount&cu=INR&tn=$note';
   }
 
   Future<void> _confirmPaymentReceived() async {
+    if (_isConfirming) return;
     setState(() {
       _isConfirming = true;
       _errorMessage = null;
