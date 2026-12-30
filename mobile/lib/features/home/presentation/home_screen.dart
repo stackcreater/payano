@@ -176,18 +176,57 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Future<void> _fetchLiveLocation() async {
     if (!mounted) return;
+    final locService = ref.read(locationServiceProvider);
+
+    final alreadyGranted = await locService.hasPermissionWithoutPrompt();
+    if (!alreadyGranted && mounted) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Location Access'),
+          content: const Text(
+            'PAYANO needs your location to show nearby Paakan riders, set your pickup point, and track your ride.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Skip')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Allow')),
+          ],
+        ),
+      );
+      if (proceed != true) return;
+    }
+
+    final permState = await locService.checkPermissionState(requestIfDenied: true);
+    if (!mounted) return;
+    if (permState == LocationPermissionState.serviceDisabled) {
+      _showNotificationPopup(
+        'GPS Disabled',
+        'Please turn on location services for accurate pickup coordinates.',
+        color: Colors.orange.shade700,
+        icon: Icons.location_off_rounded,
+      );
+    } else if (permState == LocationPermissionState.permanentlyDenied) {
+      _showNotificationPopup(
+        'Location Permission Needed',
+        'Enable location permission in device settings to auto-detect pickup.',
+        color: const Color(0xFFDC2626),
+        icon: Icons.location_disabled_rounded,
+      );
+    }
+
     setState(() => _isGpsLoading = true);
     try {
-      final pos = await ref.read(locationServiceProvider).getCurrentPosition();
+      final pos = await locService.getCurrentPosition();
       final lat = (pos['latitude'] as num?)?.toDouble() ?? 11.6643;
       final lng = (pos['longitude'] as num?)?.toDouble() ?? 78.1460;
-      final addr = pos['address'] as String? ?? 'Suramangalam, Salem, Tamil Nadu, India';
+      final addr = pos['address'] as String? ?? 'Suramangalam, Salem, Tamil Nadu 636005, India';
+      final isStale = pos['isStale'] == true;
 
       if (mounted) {
         setState(() {
           _currentLat = lat;
           _currentLng = lng;
-          _currentAddress = addr;
+          _currentAddress = isStale ? '$addr (Last Known)' : addr;
           _isGpsLoading = false;
         });
 
@@ -204,10 +243,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         } catch (_) {}
 
         _showNotificationPopup(
-          'Live Location Updated',
+          isStale ? 'Last Known Location (Stale)' : 'Live Location Updated',
           addr,
-          color: const Color(0xFF2563EB),
-          icon: Icons.my_location_rounded,
+          color: isStale ? Colors.orange.shade700 : const Color(0xFF2563EB),
+          icon: isStale ? Icons.history_rounded : Icons.my_location_rounded,
         );
       }
     } catch (_) {

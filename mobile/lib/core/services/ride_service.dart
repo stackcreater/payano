@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../config/app_config.dart';
+import '../network/rate_limit_interceptor.dart';
 
 /// Provider for the RideService singleton
 final rideServiceProvider = Provider<RideService>((ref) => RideService());
@@ -54,7 +55,7 @@ class RideService {
       connectTimeout: const Duration(seconds: 8),
       receiveTimeout: const Duration(seconds: 8),
     ),
-  );
+  )..interceptors.add(RateLimitInterceptor());
 
   String get _baseUrl => AppConfig.apiBaseUrl;
 

@@ -83,11 +83,11 @@ class AuthService {
   }
 
   Future<void> reloadUser(String uid, {UserRole? preferredRole}) async {
-    try {
-      final collections = preferredRole == UserRole.driver
-          ? ['paakan', 'payani']
-          : ['payani', 'paakan'];
-      for (final col in collections) {
+    final collections = preferredRole == UserRole.driver
+        ? ['paakan', 'payani']
+        : ['payani', 'paakan'];
+    for (final col in collections) {
+      try {
         final doc = await _firestore.collection(col).doc(uid).get();
         if (doc.exists && doc.data() != null) {
           final data = doc.data()!;
@@ -99,10 +99,13 @@ class AuthService {
           _authStateController.add(_currentUser);
           return;
         }
-      }
-    } catch (e) {
-      _authStateController.add(_currentUser);
+      } on FirebaseException catch (e) {
+        if (e.code == 'permission-denied') {
+          debugPrint('[AuthService] Firestore permission-denied on $col/$uid: ${e.message}');
+        }
+      } catch (_) {}
     }
+    _authStateController.add(_currentUser);
   }
 
   String _hashPassword(String password) {
@@ -111,24 +114,6 @@ class AuthService {
     final salt = saltBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     final digest = sha256.convert(utf8.encode('$salt:$password')).toString();
     return 'sha256\$$salt\$$digest';
-  }
-
-  bool _verifyPassword(String plain, Map<String, dynamic> data) {
-    final storedHash = data['passwordHash']?.toString() ?? '';
-    if (storedHash.startsWith('sha256\$')) {
-      final parts = storedHash.split('\$');
-      if (parts.length == 3) {
-        final salt = parts[1];
-        final expected = parts[2];
-        final actual = sha256.convert(utf8.encode('$salt:$plain')).toString();
-        return actual == expected;
-      }
-    }
-    final storedPassword = data['password']?.toString() ?? '';
-    if (storedPassword.isNotEmpty) {
-      return storedPassword == plain;
-    }
-    return false;
   }
 
   List<String> _phoneVariants(String rawInput) {
@@ -236,7 +221,100 @@ class AuthService {
       }
     }
 
-    // 1. Try Backend REST API
+    const invalidCredMsg = 'Invalid username, email, mobile number, or password. Please try again.';
+    final cleanIdentifier = username.trim();
+    if (cleanIdentifier.isEmpty || password.isEmpty) {
+      throw Exception('Please enter your email, username, or mobile number and password.');
+    }
+
+    final roleStr = role == UserRole.driver ? 'driver' : 'rider';
+    String? resolvedEmail = cleanIdentifier.contains('@') ? cleanIdentifier.toLowerCase() : null;
+
+    // 1. Resolve username or phone securely via FastAPI Admin SDK (never via unrestricted Firestore queries)
+    if (resolvedEmail == null) {
+      try {
+        final dio = Dio(BaseOptions(
+          connectTimeout: const Duration(seconds: 15),
+          receiveTimeout: const Duration(seconds: 15),
+        ));
+        final resolveResp = await dio.post(
+          '${AppConfig.apiBaseUrl}/auth/resolve-identifier',
+          data: {'identifier': cleanIdentifier, 'role': roleStr},
+        );
+        if (resolveResp.statusCode == 200 && resolveResp.data is Map) {
+          resolvedEmail = (resolveResp.data['email'] ?? '').toString().trim();
+        }
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 403 && e.response?.data is Map) {
+          final detail = (e.response!.data['detail'] ?? '').toString();
+          if (detail.isNotEmpty) throw Exception(detail);
+        } else if (e.response?.statusCode == 404) {
+          debugPrint('[AuthService] Unknown identifier for role=$roleStr');
+          throw Exception(invalidCredMsg);
+        } else if (e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.connectionError) {
+          throw Exception('Network unavailable. Please check your internet connection.');
+        } else {
+          debugPrint('[AuthService] Backend identifier lookup failure: $e');
+        }
+      } catch (e) {
+        if (e.toString().contains('Network unavailable') ||
+            e.toString().contains('registered as')) {
+          rethrow;
+        }
+        debugPrint('[AuthService] Resolve identifier warning: $e');
+      }
+    }
+
+    // 2. Authenticate with Firebase Authentication when an email is available
+    if (resolvedEmail != null && resolvedEmail.isNotEmpty) {
+      try {
+        final cred = await _auth.signInWithEmailAndPassword(
+          email: resolvedEmail,
+          password: password,
+        );
+        final fbUser = cred.user;
+        if (fbUser != null) {
+          final idToken = await fbUser.getIdToken();
+          const storage = FlutterSecureStorage();
+          if (idToken != null && idToken.isNotEmpty) {
+            await storage.write(key: 'jwt_token', value: idToken);
+          }
+          await storage.write(key: 'user_uid', value: fbUser.uid);
+          await storage.write(key: 'user_role', value: roleStr);
+
+          await reloadUser(fbUser.uid, preferredRole: role);
+          if (_currentUser != null) {
+            if (_currentUser!.role != role && _currentUser!.role != UserRole.admin) {
+              await signOut();
+              final actualLabel = _currentUser!.role == UserRole.driver ? 'Paakan' : 'Payani';
+              throw Exception('This account is registered as $actualLabel. Please switch tabs to sign in.');
+            }
+            return _currentUser!;
+          }
+        }
+      } on FirebaseAuthException catch (e) {
+        switch (e.code) {
+          case 'wrong-password':
+          case 'invalid-credential':
+            debugPrint('[AuthService] FirebaseAuth password mismatch (checking backend fallback)');
+            break;
+          case 'user-disabled':
+            throw Exception('This account has been disabled. Please contact support.');
+          case 'network-request-failed':
+            throw Exception('Network unavailable. Please check your internet connection.');
+          case 'too-many-requests':
+            throw Exception('Too many failed login attempts. Please wait a moment and try again.');
+          case 'user-not-found':
+            debugPrint('[AuthService] FirebaseAuth user-not-found (checking backend fallback)');
+            break;
+          default:
+            debugPrint('[AuthService] FirebaseAuth login code=${e.code}: ${e.message}');
+        }
+      }
+    }
+
+    // 3. Backend FastAPI /auth/login (verifies passwordHash server-side via Firebase Admin SDK)
     try {
       final dio = Dio(BaseOptions(
         connectTimeout: const Duration(seconds: 30),
@@ -245,9 +323,9 @@ class AuthService {
       final response = await dio.post(
         '${AppConfig.apiBaseUrl}/auth/login',
         data: {
-          'username': username,
+          'username': cleanIdentifier,
           'password': password,
-          'role': role == UserRole.driver ? 'driver' : 'rider',
+          'role': roleStr,
         },
       );
 
@@ -265,106 +343,36 @@ class AuthService {
         const storage = FlutterSecureStorage();
         await storage.write(key: 'jwt_token', value: token?.toString() ?? '');
         await storage.write(key: 'user_uid', value: uid);
-        await storage.write(key: 'user_role', value: role == UserRole.driver ? 'driver' : 'rider');
+        await storage.write(key: 'user_role', value: roleStr);
 
         _currentUser = UserModel.fromMap({
           ...userData,
           'uid': uid,
-          'role': role == UserRole.driver ? 'driver' : 'rider',
+          'role': roleStr,
         });
 
         _authStateController.add(_currentUser);
-        // Refresh from Firestore to ensure latest verification status
         await reloadUser(uid, preferredRole: role);
         return _currentUser!;
       }
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        throw Exception(invalidCredMsg);
+      }
+      if (e.response?.statusCode == 403 && e.response?.data is Map) {
+        final detail = (e.response!.data['detail'] ?? '').toString();
+        if (detail.isNotEmpty) throw Exception(detail);
+      }
+      if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.connectionError) {
+        throw Exception('Network unavailable. Please check your internet connection.');
+      }
+      debugPrint('[AuthService] Backend login error: $e');
     } catch (e) {
-      // Fall through to Cloud Firestore verification (never leak registration state)
-      debugPrint('[AuthService] Backend login fallback to Firestore: $e');
+      debugPrint('[AuthService] Backend login error: $e');
     }
 
-    // 2. Direct Cloud Firestore query (supports username, email, or mobile variants)
-    const invalidMsg = 'Invalid username, email, mobile number, or password. Please try again.';
-    try {
-      final collection = role == UserRole.driver ? 'paakan' : 'payani';
-      final cleanInput = username.trim();
-      QueryDocumentSnapshot<Map<String, dynamic>>? matchedDoc;
-
-      // A. Phone variants
-      for (final variant in _phoneVariants(cleanInput)) {
-        final q = await _firestore
-            .collection(collection)
-            .where('phone', isEqualTo: variant)
-            .limit(1)
-            .get()
-            .timeout(const Duration(seconds: 4));
-        if (q.docs.isNotEmpty) {
-          matchedDoc = q.docs.first;
-          break;
-        }
-      }
-
-      // B. Username
-      if (matchedDoc == null) {
-        final q = await _firestore
-            .collection(collection)
-            .where('username', isEqualTo: cleanInput)
-            .limit(1)
-            .get()
-            .timeout(const Duration(seconds: 4));
-        if (q.docs.isNotEmpty) matchedDoc = q.docs.first;
-      }
-
-      // C. Email (exact & lowercased)
-      if (matchedDoc == null && cleanInput.contains('@')) {
-        for (final emailVal in {cleanInput, cleanInput.toLowerCase()}) {
-          final q = await _firestore
-              .collection(collection)
-              .where('email', isEqualTo: emailVal)
-              .limit(1)
-              .get()
-              .timeout(const Duration(seconds: 4));
-          if (q.docs.isNotEmpty) {
-            matchedDoc = q.docs.first;
-            break;
-          }
-        }
-      }
-
-      if (matchedDoc != null) {
-        final data = matchedDoc.data();
-        final uid = matchedDoc.id;
-
-        if (!_verifyPassword(password, data)) {
-          throw Exception(invalidMsg);
-        }
-
-        const storage = FlutterSecureStorage();
-        final existingJwt = await storage.read(key: 'jwt_token');
-        if (existingJwt != null && existingJwt.startsWith('payano_jwt_')) {
-          await storage.delete(key: 'jwt_token');
-        }
-        await storage.write(key: 'user_uid', value: uid);
-        await storage.write(key: 'user_role', value: role == UserRole.driver ? 'driver' : 'rider');
-
-        _currentUser = UserModel.fromMap({
-          ...data,
-          'uid': uid,
-          'role': role == UserRole.driver ? 'driver' : 'rider',
-        });
-
-        _authStateController.add(_currentUser);
-        return _currentUser!;
-      }
-    } catch (e) {
-      if (e.toString().contains(invalidMsg)) {
-        rethrow;
-      }
-      debugPrint('[AuthService] Firestore login error: $e');
-    }
-
-    // 3. Uniform invalid credentials message (never say Account not found / User already exists / Please Sign Up)
-    throw Exception(invalidMsg);
+    throw Exception(invalidCredMsg);
   }
 
   // Direct Cloud Firestore + Backend REST API Signup

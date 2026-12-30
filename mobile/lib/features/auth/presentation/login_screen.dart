@@ -133,7 +133,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final cardWidth = rawWidth > 440 ? 440.0 : rawWidth;
 
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF0B111E)
+          : Colors.white,
       body: SafeArea(
         child: SingleChildScrollView(
           child: Column(
@@ -174,12 +176,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           ),
                           const SizedBox(height: 12),
                           // Big heading
-                          const Text(
+                          Text(
                             'Welcome\nto Payano',
                             style: TextStyle(
                               fontSize: 30,
                               fontWeight: FontWeight.w800,
-                              color: Colors.black,
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.white
+                                  : Colors.black,
                               height: 1.2,
                             ),
                           ),
@@ -188,7 +192,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             'Sign in with your email or\nmobile number to access\ncampus rides and continue\nyour journey.',
                             style: TextStyle(
                               fontSize: 13,
-                              color: Colors.grey.shade600,
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? const Color(0xFF94A3B8)
+                                  : Colors.grey.shade600,
                               height: 1.5,
                             ),
                           ),
@@ -222,7 +228,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 child: Container(
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF1F5F9),
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFF1F5F9),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
@@ -241,9 +249,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF334155)
+                          : const Color(0xFFE2E8F0),
+                    ),
                   ),
                   child: TextField(
                     controller: _identifierController,
@@ -255,12 +269,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       fontSize: 15,
                     ),
                     decoration: InputDecoration(
-                      filled: Theme.of(context).brightness == Brightness.dark,
-                      fillColor: Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFF1E293B)
-                          : Colors.transparent,
+                      filled: false,
                       hintText: _selectedRole == UserRole.driver
-                          ? 'Username or Mobile Number'
+                          ? 'Username, Email, or Mobile'
                           : 'Username, Email, or Mobile',
                       hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 15),
                       prefixIcon: const Icon(Icons.person_outline, color: Color(0xFF2563EB), size: 20),
@@ -278,9 +289,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF334155)
+                          : const Color(0xFFE2E8F0),
+                    ),
                   ),
                   child: TextField(
                     controller: _passwordController,
@@ -292,10 +309,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       fontSize: 15,
                     ),
                     decoration: InputDecoration(
-                      filled: Theme.of(context).brightness == Brightness.dark,
-                      fillColor: Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFF1E293B)
-                          : Colors.transparent,
+                      filled: false,
                       hintText: 'Enter Password',
                       hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 15),
                       prefixIcon: const Icon(Icons.lock_outline, color: Color(0xFF2563EB), size: 20),
@@ -498,9 +512,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   textAlign: TextAlign.center,
                   text: TextSpan(
                     text: 'By continuing, you agree to our ',
-                    style: const TextStyle(color: Colors.black54, fontSize: 12),
+                    style: TextStyle(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white60
+                          : Colors.black54,
+                      fontSize: 12,
+                    ),
                     children: [
-                      const TextSpan(text: 'Terms of Service', style: TextStyle(color: Color(0xFF2563EB))),
+                      TextSpan(
+                        text: 'Terms of Service',
+                        style: const TextStyle(
+                          color: Color(0xFF2563EB),
+                          decoration: TextDecoration.underline,
+                        ),
+                        recognizer: TapGestureRecognizer()
+                          ..onTap = () => context.push('/terms-of-service'),
+                      ),
                       const TextSpan(text: ' and '),
                       TextSpan(
                         text: 'Privacy Policy',

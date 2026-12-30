@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/widgets/payano_map_widget.dart';
 import '../../../core/widgets/payano_avatar.dart';
@@ -34,7 +35,97 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadSurgeStatus();
+      _restoreOnlineState();
     });
+  }
+
+  @override
+  void dispose() {
+    ref.read(locationServiceProvider).stopDriverLocationBroadcast();
+    super.dispose();
+  }
+
+  Future<void> _restoreOnlineState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final wasOnline = prefs.getBool('paakan_is_online') ?? false;
+      if (!wasOnline || !mounted) return;
+      final locService = ref.read(locationServiceProvider);
+      if (await locService.hasPermissionWithoutPrompt()) {
+        final notifier = ref.read(driverFlowProvider.notifier);
+        notifier.goOnline();
+        final uid = ref.read(authServiceProvider).currentUser?.uid ?? '';
+        if (uid.isNotEmpty) {
+          await locService.startDriverLocationBroadcast(driverId: uid);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _goOnlineWithGps(DriverFlowNotifier notifier) async {
+    final locService = ref.read(locationServiceProvider);
+    final alreadyGranted = await locService.hasPermissionWithoutPrompt();
+    if (!alreadyGranted && mounted) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Location Access Required'),
+          content: const Text(
+            'PAYANO uses your live GPS location while Online to match nearby Payani ride requests and share trip progress.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not Now')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Allow')),
+          ],
+        ),
+      );
+      if (proceed != true) return;
+    }
+
+    final permState = await locService.checkPermissionState(requestIfDenied: true);
+    if (!mounted) return;
+    if (permState == LocationPermissionState.serviceDisabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('GPS is disabled. Please turn on device location services to go Online.'),
+          backgroundColor: Colors.amber,
+        ),
+      );
+      return;
+    }
+    if (permState != LocationPermissionState.granted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            permState == LocationPermissionState.permanentlyDenied
+                ? 'Location permission permanently denied. Enable it in app Settings.'
+                : 'Location permission is required to receive nearby ride requests.',
+          ),
+          backgroundColor: const Color(0xFFEF4444),
+        ),
+      );
+      return;
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('paakan_is_online', true);
+    } catch (_) {}
+
+    notifier.goOnline();
+    final uid = ref.read(authServiceProvider).currentUser?.uid ?? '';
+    if (uid.isNotEmpty) {
+      await locService.startDriverLocationBroadcast(driverId: uid);
+    }
+  }
+
+  Future<void> _goOfflineWithGps(DriverFlowNotifier notifier) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('paakan_is_online', false);
+    } catch (_) {}
+    await ref.read(locationServiceProvider).stopDriverLocationBroadcast();
+    notifier.goOffline();
   }
 
   Future<void> _loadSurgeStatus() async {
@@ -584,19 +675,7 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 elevation: 0,
               ),
-              onPressed: () async {
-                final locService = ref.read(locationServiceProvider);
-                final hasPerm = await locService.checkAndRequestPermission();
-                if (!hasPerm && mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Please enable GPS / Location permissions to get ride requests nearby.'),
-                      backgroundColor: Colors.amber,
-                    ),
-                  );
-                }
-                notifier.goOnline();
-              },
+              onPressed: () => _goOnlineWithGps(notifier),
               icon: const Icon(Icons.power_settings_new_rounded, color: Colors.white, size: 20),
               label: const Text(
                 'GO ONLINE',
@@ -681,7 +760,7 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 elevation: 0,
               ),
-              onPressed: () => notifier.goOffline(),
+              onPressed: () => _goOfflineWithGps(notifier),
               icon: const Icon(Icons.power_settings_new_rounded, color: Colors.white, size: 20),
               label: const Text(
                 'GO OFFLINE',
@@ -1484,18 +1563,7 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
                 child: const Text('VERIFY & START RIDE →', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
               ),
             ),
-            const SizedBox(height: 10),
-
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _pinInput = '4582';
-                  _pinError = null;
-                });
-                notifier.verifyPinAndStartRide('4582');
-              },
-              child: const Text("Didn't get a PIN? (Auto-fill 4582)", style: TextStyle(fontSize: 12, color: Color(0xFF1A6DF8), fontWeight: FontWeight.bold)),
-            ),
+            const SizedBox(height: 6),
           ],
         ),
       ),

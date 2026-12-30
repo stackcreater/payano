@@ -74,14 +74,50 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
 
       await _loadCachedAvatar(uid);
 
+      // 1. Primary: Fetch profile via FastAPI /auth/me (Firebase Admin SDK - avoids client permission-denied)
+      Map<String, dynamic> backendUser = <String, dynamic>{};
+      try {
+        String? token;
+        final fbUser = FirebaseAuth.instance.currentUser;
+        if (fbUser != null) {
+          token = await fbUser.getIdToken();
+        }
+        token ??= await _secureStorage.read(key: 'jwt_token');
+        if (token != null && token.isNotEmpty && !token.startsWith('payano_jwt_')) {
+          final resp = await Dio(BaseOptions(
+            connectTimeout: const Duration(seconds: 10),
+            receiveTimeout: const Duration(seconds: 10),
+          )).get(
+            '${AppConfig.apiBaseUrl}/auth/me',
+            options: Options(headers: {'Authorization': 'Bearer $token'}),
+          );
+          if (resp.data is Map && (resp.data as Map)['user'] is Map) {
+            backendUser = Map<String, dynamic>.from((resp.data as Map)['user'] as Map);
+          }
+        }
+      } catch (_) {}
+
       await ref.read(authServiceProvider).reloadUser(uid, preferredRole: UserRole.driver);
       final refreshedUser = ref.read(currentUserProvider) ?? ref.read(authServiceProvider).currentUser;
 
+      // 2. Secondary: Direct Firestore reads only when FirebaseAuth session is active
       final firestore = FirebaseFirestore.instance;
-      final paakanSnap = await firestore.collection('paakan').doc(uid).get();
-      final regSnap = await firestore.collection('driver_registrations').doc(uid).get();
-      final paakanData = paakanSnap.data() ?? <String, dynamic>{};
-      final regData = regSnap.data() ?? <String, dynamic>{};
+      Map<String, dynamic> paakanData = <String, dynamic>{...backendUser};
+      Map<String, dynamic> regData = <String, dynamic>{};
+      if (FirebaseAuth.instance.currentUser != null) {
+        try {
+          final paakanSnap = await firestore.collection('paakan').doc(uid).get();
+          if (paakanSnap.data() != null) {
+            paakanData = {...paakanData, ...paakanSnap.data()!};
+          }
+        } catch (_) {}
+        try {
+          final regSnap = await firestore.collection('driver_registrations').doc(uid).get();
+          if (regSnap.data() != null) {
+            regData = regSnap.data()!;
+          }
+        } catch (_) {}
+      }
 
       String resolvedPaakanId = (paakanData['driverCode'] ?? refreshedUser?.driverCode ?? '').toString().trim();
       if (!RegExp(r'^PAY\d{4}$').hasMatch(resolvedPaakanId)) {

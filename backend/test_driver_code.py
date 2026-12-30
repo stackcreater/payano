@@ -18,6 +18,7 @@ def reset_mem_db(monkeypatch):
     for col in ("payani", "paakan", "rides", "notifications", "driver_registrations", "drivers"):
         main._MEM_DB[col] = {}
     main._driver_code_seq = 0
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
     yield
 
 

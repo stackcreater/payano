@@ -16,40 +16,53 @@ class UpstashRedis:
         self.token = token or os.getenv("UPSTASH_REDIS_REST_TOKEN", "")
         self.headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         self._is_connected = False
+        self._client: Optional[httpx.AsyncClient] = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(3.0, connect=2.0),
+                limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+            self._client = None
 
     @property
     def is_configured(self) -> bool:
         return bool(self.url and self.token)
 
     async def exec_cmd(self, *args) -> Any:
-        """Executes a single Redis command via Upstash REST API."""
+        """Executes a single Redis command via Upstash REST API using pooled client."""
         if not self.is_configured:
             return None
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                res = await client.post(self.url, headers=self.headers, json=list(args))
-                if res.status_code == 200:
-                    data = res.json()
-                    return data.get("result")
-                else:
-                    print(f"[WARN] Upstash Redis error {res.status_code}: {res.text}")
-                    return None
+            client = self._get_client()
+            res = await client.post(self.url, headers=self.headers, json=list(args))
+            if res.status_code == 200:
+                data = res.json()
+                return data.get("result")
+            print(f"[WARN] Upstash Redis error {res.status_code}")
+            return None
         except Exception as e:
             print(f"[WARN] Upstash Redis request failed: {e}")
             return None
 
     async def pipeline(self, commands: List[List[Any]]) -> List[Any]:
-        """Executes multiple Redis commands in a pipeline."""
+        """Executes multiple Redis commands in a pipeline using pooled client."""
         if not self.is_configured or not commands:
             return []
         try:
             pipeline_url = f"{self.url}/pipeline"
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                res = await client.post(pipeline_url, headers=self.headers, json=commands)
-                if res.status_code == 200:
-                    results = res.json()
-                    return [r.get("result") for r in results]
-                return []
+            client = self._get_client()
+            res = await client.post(pipeline_url, headers=self.headers, json=commands)
+            if res.status_code == 200:
+                results = res.json()
+                return [r.get("result") for r in results]
+            return []
         except Exception as e:
             print(f"[WARN] Upstash Redis pipeline failed: {e}")
             return []
@@ -275,18 +288,18 @@ class UpstashRedis:
 
     async def check_rate_limit(self, key: str, limit: int = 60, window_seconds: int = 60) -> bool:
         """
-        Rate limiting helper. Returns True if action is allowed, False if rate limit exceeded.
+        Fixed-window rate limiting helper. Returns True if allowed, False if exceeded.
+        Sets EXPIRE only on first hit (count == 1) so the window expires cleanly.
         """
         rl_key = f"rate:{key}"
-        cmds = [
-            ["INCR", rl_key],
-            ["EXPIRE", rl_key, window_seconds]
-        ]
-        results = await self.pipeline(cmds)
-        if results and isinstance(results[0], int):
-            count = results[0]
-            return count <= limit
-        return True
+        results = await self.pipeline([["INCR", rl_key], ["TTL", rl_key]])
+        if not results or not isinstance(results[0], int):
+            return True
+        count = results[0]
+        ttl = results[1] if len(results) > 1 and isinstance(results[1], int) else -1
+        if count == 1 or ttl < 0:
+            await self.exec_cmd("EXPIRE", rl_key, window_seconds)
+        return count <= limit
 
 # Singleton instance
 redis_client = UpstashRedis()

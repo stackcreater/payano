@@ -903,9 +903,15 @@ class _DocumentVerificationScreenState
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF1E293B)
+            : Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        border: Border.all(
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF334155)
+              : const Color(0xFFE2E8F0),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -913,8 +919,14 @@ class _DocumentVerificationScreenState
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Review Your Application',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _navy)),
+              Text('Review Your Application',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white
+                        : _navy,
+                  )),
               TextButton.icon(
                 onPressed: () => setState(() => _showDriverReview = false),
                 icon: const Icon(Icons.edit, size: 16),
@@ -923,19 +935,43 @@ class _DocumentVerificationScreenState
             ],
           ),
           const Divider(),
-          Text('Name: ${user.name}', style: const TextStyle(fontSize: 14)),
+          Text('Name: ${user.name}',
+              style: TextStyle(
+                fontSize: 14,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white
+                    : const Color(0xFF0F172A),
+              )),
           const SizedBox(height: 4),
-          Text('Phone: ${user.phone}', style: const TextStyle(fontSize: 14)),
+          Text('Phone: ${user.phone}',
+              style: TextStyle(
+                fontSize: 14,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white70
+                    : const Color(0xFF334155),
+              )),
           if (user.email.isNotEmpty) ...[
             const SizedBox(height: 4),
-            Text('Email: ${user.email}', style: const TextStyle(fontSize: 14)),
+            Text('Email: ${user.email}',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.white70
+                      : const Color(0xFF334155),
+                )),
           ],
           const SizedBox(height: 4),
           Text('UPI ID: ${_upiCtrl.text.trim()}',
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _blue)),
           const SizedBox(height: 12),
-          const Text('Uploaded Documents',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          Text('Uploaded Documents',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white
+                    : const Color(0xFF0F172A),
+              )),
           const SizedBox(height: 6),
           ..._activeDocs.map((d) => Padding(
                 padding: const EdgeInsets.symmetric(vertical: 3),
@@ -946,7 +982,12 @@ class _DocumentVerificationScreenState
                     Expanded(
                         child: Text(
                             '${d.title} (${_pickedFiles[d.key]?.name ?? _confirmedDocs[d.key]?['fileName'] ?? "Uploaded"})',
-                            style: const TextStyle(fontSize: 13))),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.white70
+                                  : const Color(0xFF334155),
+                            ))),
                   ],
                 ),
               )),
@@ -960,12 +1001,15 @@ class _DocumentVerificationScreenState
         _allDocsConfirmed && !_isSubmitting && _uploadingKeys.isEmpty;
     return SizedBox(
       width: double.infinity,
-      height: 52,
       child: ElevatedButton(
         onPressed: canSubmit ? _submit : null,
         style: ElevatedButton.styleFrom(
           backgroundColor: _blue,
+          foregroundColor: Colors.white,
           disabledBackgroundColor: const Color(0xFF93C5FD),
+          disabledForegroundColor: Colors.white,
+          minimumSize: const Size(double.infinity, 54),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           elevation: 0,
@@ -981,8 +1025,10 @@ class _DocumentVerificationScreenState
                 _isDriver && _showDriverReview
                     ? 'Submit Application →'
                     : 'Submit Documents →',
+                textAlign: TextAlign.center,
                 style: const TextStyle(
                     fontSize: 16,
+                    height: 1.2,
                     fontWeight: FontWeight.w700,
                     color: Colors.white),
               ),

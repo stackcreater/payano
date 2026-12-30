@@ -197,6 +197,26 @@ def init_firebase():
         return False
 
 from redis_client import redis_client
+from rate_limiter import DistributedRateLimiter, RateLimitMiddleware
+
+def _safe_decode_token_for_rl(token: str) -> Optional[dict]:
+    try:
+        return decode_token(token)
+    except Exception:
+        pass
+    try:
+        if db is not None:
+            from firebase_admin import auth as fb_auth
+            decoded = fb_auth.verify_id_token(token)
+            return {
+                "uid": decoded.get("uid"),
+                "role": decoded.get("role", "rider"),
+            }
+    except Exception:
+        pass
+    return None
+
+rate_limiter = DistributedRateLimiter(token_resolver=_safe_decode_token_for_rl)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -211,6 +231,7 @@ async def lifespan(app: FastAPI):
         print("[WARN] Upstash Redis REST not configured")
     print(f"[OK] Payano FastAPI Backend started on port {PORT}")
     yield
+    await redis_client.aclose()
 
 
 # ─── App Setup ───────────────────────────────────────────────────────
@@ -221,6 +242,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -2306,7 +2328,6 @@ async def api_confirm_payment(
     await manager.broadcast(f"ride_{ride_id}", ride_closed_payload)
 
     return {
-        "status": "success",
         "message": "Payment confirmed and ride closed successfully.",
         "rideId": ride_id,
         "status": "COMPLETED",
@@ -3389,6 +3410,7 @@ async def admin_mark_pending(
 # ═══════════════════════════════════════════════════════════════════════
 # REDIS MANAGEMENT & MONITORING ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════
+@app.get("/health/redis")
 @app.get("/redis/health")
 async def redis_health():
     is_ok = await redis_client.ping()
@@ -3396,7 +3418,8 @@ async def redis_health():
         "status": "success" if is_ok else "error",
         "redis_configured": redis_client.is_configured,
         "redis_connected": is_ok,
-        "rest_url": redis_client.url,
+        "rate_limit_enabled": os.getenv("RATE_LIMIT_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on"),
+        "fail_mode": os.getenv("RATE_LIMIT_FAIL_MODE", "open").strip().lower(),
     }
 
 @app.get("/redis/drivers/online")

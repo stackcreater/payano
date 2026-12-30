@@ -38,16 +38,13 @@ class PrivacyPolicyScreen extends StatelessWidget {
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: TextButton.icon(
+            child: IconButton(
               onPressed: () => _handleBack(context),
-              icon: const Icon(Icons.arrow_back_rounded, size: 18, color: Color(0xFF2563EB)),
-              label: const Text(
-                'Back',
-                style: TextStyle(
-                  color: Color(0xFF2563EB),
-                  fontWeight: FontWeight.w700,
-                  fontSize: 14,
-                ),
+              tooltip: 'Close',
+              icon: Icon(
+                Icons.close_rounded,
+                size: 22,
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
               ),
             ),
           ),
@@ -148,8 +145,8 @@ class PrivacyPolicyScreen extends StatelessWidget {
       'When a ride is booked, PAYANO stores the ride ID, passenger UID, assigned driver UID, pickup and destination coordinates, ride lifecycle status, OTP verification state, timestamps, fare breakdown, and completion records in Firebase Firestore so both Payani and Paakan can view trip status and history.',
     ),
     _PolicySection(
-      '8. Driver Documents and Verification',
-      'Paakan applicants submit verification documents such as Driving Licence, Vehicle Registration Certificate (RC), Aadhaar/ID documents, and profile photos. Administrators review document metadata and verification status (pending, approved, or rejected) before a Paakan account is eligible to accept ride requests.',
+      '8. Ride Booking, OTP Verification & Driver Documents',
+      'Upon pickup arrival, PAYANO generates a ride-specific one-time PIN (OTP) and sends it exclusively to the assigned Payani\'s notifications. The Paakan must verify this OTP before starting the ride. Paakan applicants also submit verification documents (Driving Licence, Vehicle RC, Aadhaar/ID, and profile photo) for administrative review before accepting rides.',
     ),
     _PolicySection(
       '9. Profile Photos and Uploaded Documents',

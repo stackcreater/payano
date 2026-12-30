@@ -9,6 +9,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../shared/models/driver_model.dart';
 import '../config/app_config.dart';
 
+enum LocationPermissionState {
+  granted,
+  denied,
+  permanentlyDenied,
+  serviceDisabled,
+}
+
 final locationServiceProvider = Provider<LocationService>((ref) => LocationService());
 
 class LocationService {
@@ -19,13 +26,73 @@ class LocationService {
 
   final Dio _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 4),
-      receiveTimeout: const Duration(seconds: 4),
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 6),
     ),
   );
 
   Position? _lastKnownPosition;
   Position? get lastKnownPosition => _lastKnownPosition;
+
+  StreamSubscription<Position>? _driverBroadcastSub;
+  DateTime? _lastBroadcastAt;
+
+  /// Returns true if location permission is already granted without showing a prompt.
+  Future<bool> hasPermissionWithoutPrompt() async {
+    try {
+      if (kIsWeb) {
+        final perm = await Geolocator.checkPermission();
+        return perm == LocationPermission.always || perm == LocationPermission.whileInUse;
+      }
+      final status = await Permission.location.status;
+      return status.isGranted || status.isLimited;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Checks detailed location hardware + permission state.
+  Future<LocationPermissionState> checkPermissionState({bool requestIfDenied = false}) async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        return LocationPermissionState.serviceDisabled;
+      }
+
+      if (kIsWeb) {
+        LocationPermission permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.denied && requestIfDenied) {
+          permission = await Geolocator.requestPermission();
+        }
+        if (permission == LocationPermission.always || permission == LocationPermission.whileInUse) {
+          return LocationPermissionState.granted;
+        }
+        if (permission == LocationPermission.deniedForever) {
+          return LocationPermissionState.permanentlyDenied;
+        }
+        return LocationPermissionState.denied;
+      }
+
+      PermissionStatus status = await Permission.location.status;
+      if (status.isDenied && requestIfDenied) {
+        status = await Permission.location.request();
+      }
+      if (status.isGranted || status.isLimited) {
+        return LocationPermissionState.granted;
+      }
+      if (status.isPermanentlyDenied || status.isRestricted) {
+        return LocationPermissionState.permanentlyDenied;
+      }
+      return LocationPermissionState.denied;
+    } catch (_) {
+      return LocationPermissionState.denied;
+    }
+  }
+
+  /// Validates GPS accuracy (rejects coarse/stale readings > maxAccuracyMeters).
+  bool isAccuracyAcceptable(Position pos, {double maxAccuracyMeters = 100.0}) {
+    return pos.accuracy <= maxAccuracyMeters;
+  }
 
   /// Requesting Location Permissions:
   /// Uses permission_handler to request and handle different permission states:
@@ -144,13 +211,14 @@ class LocationService {
           'timestamp': position.timestamp.toIso8601String(),
           'address': address,
           'status': 'success',
+          'isStale': false,
         };
       }
     } catch (e) {
       debugPrint('[LocationService] getCurrentPosition error ($e). Checking last known...');
     }
 
-    // Try last known cached position from geolocator
+    // Try last known cached position from geolocator (explicitly marked stale)
     try {
       final lastPos = await Geolocator.getLastKnownPosition();
       if (lastPos != null) {
@@ -165,6 +233,7 @@ class LocationService {
           'timestamp': lastPos.timestamp.toIso8601String(),
           'address': address,
           'status': 'last_known',
+          'isStale': true,
         };
       }
     } catch (_) {}
@@ -178,16 +247,70 @@ class LocationService {
       'timestamp': DateTime.now().toIso8601String(),
       'address': defaultAddress,
       'status': 'fallback',
+      'isStale': true,
     };
   }
 
   /// Continuous GPS stream for driver location broadcasting during online/active rides
-  Stream<Position> getPositionStream({int distanceFilterMeters = 5}) {
-    const locationSettings = LocationSettings(
+  Stream<Position> getPositionStream({int distanceFilterMeters = 10}) {
+    final locationSettings = LocationSettings(
       accuracy: LocationAccuracy.high,
-      distanceFilter: 5,
+      distanceFilter: distanceFilterMeters,
     );
     return Geolocator.getPositionStream(locationSettings: locationSettings);
+  }
+
+  /// Starts throttled, duplicate-safe live GPS broadcasting for an online Paakan driver.
+  Future<void> startDriverLocationBroadcast({
+    required String driverId,
+    String? rideId,
+    Duration minInterval = const Duration(seconds: 5),
+    int distanceFilterMeters = 10,
+    void Function(Position position)? onPosition,
+  }) async {
+    await stopDriverLocationBroadcast();
+    final permState = await checkPermissionState(requestIfDenied: false);
+    if (permState != LocationPermissionState.granted) return;
+
+    _driverBroadcastSub = getPositionStream(distanceFilterMeters: distanceFilterMeters).listen(
+      (pos) async {
+        if (!isAccuracyAcceptable(pos)) return;
+        final now = DateTime.now();
+        if (_lastBroadcastAt != null && now.difference(_lastBroadcastAt!) < minInterval) {
+          return;
+        }
+        _lastBroadcastAt = now;
+        _lastKnownPosition = pos;
+        onPosition?.call(pos);
+
+        try {
+          await _dio.post(
+            '${AppConfig.apiBaseUrl}/driver/location',
+            data: {
+              'driverId': driverId,
+              if (rideId != null && rideId.isNotEmpty) 'rideId': rideId,
+              'latitude': pos.latitude,
+              'longitude': pos.longitude,
+              'heading': pos.heading,
+              'speed': pos.speed,
+            },
+          );
+        } catch (e) {
+          debugPrint('[LocationService] Backend driver location sync warning: $e');
+        }
+      },
+      onError: (e) {
+        debugPrint('[LocationService] Driver GPS stream error: $e');
+      },
+      cancelOnError: false,
+    );
+  }
+
+  /// Stops live GPS broadcasting and cancels the active stream subscription.
+  Future<void> stopDriverLocationBroadcast() async {
+    await _driverBroadcastSub?.cancel();
+    _driverBroadcastSub = null;
+    _lastBroadcastAt = null;
   }
 
   /// Calculates Haversine distance in kilometers between two GPS coordinates
@@ -200,7 +323,7 @@ class LocationService {
     return 12742 * asin(sqrt(a)); // 2 * R; R = 6371 km
   }
 
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
 
   /// Stream real online drivers from Cloud Firestore.
   /// Dynamically computes distance from rider's coordinates and returns nearby drivers.

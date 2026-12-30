@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import '../config/app_config.dart';
+import '../network/rate_limit_interceptor.dart';
 
 class VerificationUploadService {
   final Dio _dio = Dio(
@@ -13,7 +14,7 @@ class VerificationUploadService {
       receiveTimeout: const Duration(seconds: 30),
       sendTimeout: const Duration(seconds: 30),
     ),
-  );
+  )..interceptors.add(RateLimitInterceptor());
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
 
   /// Get Authorization header using a real Firebase ID token or backend JWT.

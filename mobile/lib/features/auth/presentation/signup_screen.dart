@@ -640,9 +640,22 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                   textAlign: TextAlign.center,
                   text: TextSpan(
                     text: 'By continuing, you agree to our ',
-                    style: const TextStyle(color: Colors.black54, fontSize: 12),
+                    style: TextStyle(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white60
+                          : Colors.black54,
+                      fontSize: 12,
+                    ),
                     children: [
-                      const TextSpan(text: 'Terms of Service\n', style: TextStyle(color: Color(0xFF2563EB))),
+                      TextSpan(
+                        text: 'Terms of Service\n',
+                        style: const TextStyle(
+                          color: Color(0xFF2563EB),
+                          decoration: TextDecoration.underline,
+                        ),
+                        recognizer: TapGestureRecognizer()
+                          ..onTap = () => context.push('/terms-of-service'),
+                      ),
                       const TextSpan(text: 'and '),
                       TextSpan(
                         text: 'Privacy Policy',
