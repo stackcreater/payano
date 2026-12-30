@@ -249,8 +249,7 @@ class AuthService {
           final detail = (e.response!.data['detail'] ?? '').toString();
           if (detail.isNotEmpty) throw Exception(detail);
         } else if (e.response?.statusCode == 404) {
-          debugPrint('[AuthService] Unknown identifier for role=$roleStr');
-          throw Exception(invalidCredMsg);
+          debugPrint('[AuthService] Resolve identifier returned 404 for role=$roleStr; falling back to /auth/login');
         } else if (e.type == DioExceptionType.connectionTimeout ||
             e.type == DioExceptionType.connectionError) {
           throw Exception('Network unavailable. Please check your internet connection.');
@@ -474,10 +473,11 @@ class AuthService {
           'uid': effectiveUid,
           'userId': effectiveUid,
           'username': effectiveUsername,
+          'usernameLower': effectiveUsername.toLowerCase(),
           'name': effectiveName,
           'phone': effectivePhone,
           'email': effectiveEmail.toLowerCase(),
-          'passwordHash': passwordHash,
+          if (backendUserData == null) 'passwordHash': passwordHash,
           'role': 'driver',
           'isOnline': true,
           'isAvailable': true,
@@ -504,10 +504,11 @@ class AuthService {
         final riderData = {
           'uid': effectiveUid,
           'username': effectiveUsername,
+          'usernameLower': effectiveUsername.toLowerCase(),
           'name': effectiveName,
           'phone': effectivePhone,
           'email': effectiveEmail.toLowerCase(),
-          'passwordHash': passwordHash,
+          if (backendUserData == null) 'passwordHash': passwordHash,
           'role': 'rider',
           'rating': 5.0,
           'walletBalance': 0.0,

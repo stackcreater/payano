@@ -73,17 +73,12 @@ class RideNotifier extends StateNotifier<RideState> {
       : super(
           RideState(
             pickup: LocationPoint(
-              address: 'Current Location (GPS)',
+              address: 'Fetching current location...',
               latitude: 11.6643,
               longitude: 78.1460,
               landmark: 'Live Mobile Location',
             ),
-            destination: LocationPoint(
-              address: 'Sona College of Technology, Junction Main Road, Salem',
-              latitude: 11.6756,
-              longitude: 78.1470,
-              landmark: 'Campus Landmark',
-            ),
+            destination: null,
             selectedCategory: TwoWheelerCategory.categories[1], // Payano Moto default
           ),
         );

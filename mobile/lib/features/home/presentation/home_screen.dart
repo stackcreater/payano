@@ -34,10 +34,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   static const double baseFare = 25.0;
   static const double perKmRate = 5.0;
 
-  // Live GPS Coordinates & Real-time Location State (Salem, Tamil Nadu)
+  // Live GPS Coordinates & Real-time Location State
   double _currentLat = 11.6643;
   double _currentLng = 78.1460;
-  String _currentAddress = 'Suramangalam, Salem, Tamil Nadu 636005, India';
+  String _currentAddress = 'Fetching current location...';
   bool _isGpsLoading = false;
   List<DriverModel> _nearbyDrivers = [];
   StreamSubscription<List<DriverModel>>? _driverSub;
@@ -1134,101 +1134,66 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
 
-        // Salem Destination Suggestions List
-        const Padding(
-          padding: EdgeInsets.fromLTRB(18, 12, 18, 6),
-          child: Text(
-            'Suggested in Salem',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF94A3B8),
-              letterSpacing: 0.5,
-            ),
-          ),
-        ),
-
-        ..._recentDestinations.map((item) {
-          return Column(
-            children: [
-              InkWell(
-                onTap: () {
-                  _selectDestination(
-                    title: item['title'] as String,
-                    subtitle: item['subtitle'] as String,
-                    lat: item['lat'] as double,
-                    lng: item['lng'] as double,
-                  );
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.history_rounded,
-                        color: Color(0xFF64748B),
-                        size: 22,
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              item['title'] as String,
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: isDark ? Colors.white : const Color(0xFF0F172A),
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              item['subtitle'] as String,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: isDark ? AppColors.textSecondaryDark : const Color(0xFF64748B),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      InkWell(
-                        onTap: () {
-                          setState(() {
-                            item['isFavorite'] = !(item['isFavorite'] == true);
-                          });
-                          _showNotificationPopup(
-                            item['isFavorite'] == true ? 'Saved to Favorites' : 'Removed from Favorites',
-                            item['title'] as String,
-                            color: item['isFavorite'] == true ? const Color(0xFFEF4444) : const Color(0xFF64748B),
-                            icon: item['isFavorite'] == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                          );
-                        },
-                        borderRadius: BorderRadius.circular(20),
-                        child: Padding(
-                          padding: const EdgeInsets.all(6),
-                          child: Icon(
-                            item['isFavorite'] == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                            size: 20,
-                            color: item['isFavorite'] == true ? const Color(0xFFEF4444) : const Color(0xFF94A3B8),
-                          ),
-                        ),
-                      ),
-                    ],
+        if (hasDestination && _selectedDestAddress != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Destination',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF94A3B8),
+                    letterSpacing: 0.5,
                   ),
                 ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(Icons.location_on_rounded, color: Color(0xFF2563EB), size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _selectedDestTitle ?? '',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                            ),
+                          ),
+                          Text(
+                            _selectedDestAddress!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark ? AppColors.textSecondaryDark : const Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          )
+        else
+          const Padding(
+            padding: EdgeInsets.fromLTRB(18, 14, 18, 10),
+            child: Text(
+              'Search and select a destination above to see fare & route.',
+              style: TextStyle(
+                fontSize: 13,
+                color: Color(0xFF64748B),
               ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Divider(height: 1, thickness: 0.8, color: Color(0xFFF1F5F9)),
-              ),
-            ],
-          );
-        }),
+            ),
+          ),
         const SizedBox(height: 20),
       ],
     );

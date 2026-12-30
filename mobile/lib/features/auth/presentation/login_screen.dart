@@ -472,9 +472,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           child: const Icon(Icons.g_mobiledata, color: Colors.white, size: 18),
                         ),
                         const SizedBox(width: 10),
-                        const Text(
+                        Text(
                           'Continue with Google',
-                          style: TextStyle(fontSize: 15, color: Colors.black87, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: Theme.of(context).brightness == Brightness.dark
+                                ? Colors.white
+                                : Colors.black87,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ],
                     ),
@@ -489,10 +495,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 child: GestureDetector(
                   onTap: () => context.go('/signup'),
                   child: RichText(
-                    text: const TextSpan(
+                    text: TextSpan(
                       text: "Don't have an account? ",
-                      style: TextStyle(color: Colors.black54, fontSize: 14),
-                      children: [
+                      style: TextStyle(
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white70
+                            : Colors.black54,
+                        fontSize: 14,
+                      ),
+                      children: const [
                         TextSpan(
                           text: 'Sign Up',
                           style: TextStyle(color: Color(0xFF2563EB), fontWeight: FontWeight.w600),

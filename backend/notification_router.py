@@ -6,21 +6,20 @@ Supports sending notifications for all app types (riders, drivers, admins).
 Handles single user and multiple users, token validation, and error handling.
 """
 
-import json
 import logging
 import os
-from typing import List, Optional, Dict, Any, Union
+from typing import List, Optional, Dict, Any
 
-from firebase_admin import messaging, firestore
-from pydantic import BaseModel, Field, validator
-from fastapi import HTTPException, status, Body
+import firebase_admin
+from firebase_admin import credentials, messaging, firestore
+from pydantic import BaseModel, field_validator
+from fastapi import HTTPException, status
 
 # Load environment variables
 from dotenv import load_dotenv
-import sys
 
 # Try to load .env from backend directory
-dotenv_path = os.path.join(os.path.dirname(__file__), '..', '..', 'backend', '.env')
+dotenv_path = os.path.join(os.path.dirname(__file__), '.env')
 if os.path.exists(dotenv_path):
     load_dotenv(dotenv_path)
 
@@ -42,15 +41,14 @@ def init_firebase_admin():
     """Initialize Firebase Admin SDK with service account."""
     global _firebase_initialized
 
-    if _firebase_initialized:
+    if _firebase_initialized or firebase_admin._apps:
+        _firebase_initialized = True
         return
 
     try:
         # Check if service account file exists
         if os.path.exists(FCM_SERVICE_ACCOUNT_PATH):
-            from firebase_admin import credentials
             cred = credentials.Certificate(FCM_SERVICE_ACCOUNT_PATH)
-            from firebase_admin import firebase_admin
             firebase_admin.initialize_app(cred)
             logger.info(f"Firebase Admin initialized with service account: {FCM_SERVICE_ACCOUNT_PATH}")
         else:
@@ -69,14 +67,11 @@ def init_firebase_admin():
                     break
 
             if found_path:
-                from firebase_admin import credentials
                 cred = credentials.Certificate(found_path)
-                from firebase_admin import firebase_admin
                 firebase_admin.initialize_app(cred)
                 logger.info(f"Firebase Admin initialized with service account: {found_path}")
             else:
                 # Try default credentials (e.g., in Cloud Run/Cloud Functions)
-                from firebase_admin import firebase_admin
                 firebase_admin.initialize_app()
                 logger.warning("Firebase Admin initialized with default credentials")
 
@@ -90,7 +85,11 @@ def init_firebase_admin():
 init_firebase_admin()
 
 # Firestore client
-_db = firestore.client() if _firebase_initialized else None
+try:
+    _db = firestore.client() if _firebase_initialized else None
+except Exception as e:
+    logger.warning(f"Firestore client unavailable in current environment: {e}")
+    _db = None
 
 
 # ─── Notification Types ──────────────────────────────────────────────────
@@ -113,7 +112,7 @@ class FCMTokenRequest(BaseModel):
     user_id: str
     role: str = 'rider'  # rider or driver
 
-    @validator('token')
+    @field_validator('token')
     @classmethod
     def validate_token(cls, v: str) -> str:
         if not v or len(v) < 20:
@@ -142,16 +141,13 @@ class SendNotificationRequest(BaseModel):
 
 def _get_user_collection(role: str) -> str:
     """Get the Firestore collection name based on user role."""
-    return 'drivers' if role == 'driver' else 'users'
+    return 'paakan' if role == 'driver' else 'payani'
 
 
-def _get_fcm_tokens_collection(role: str) -> str:
-    """Get the FCM tokens collection path."""
-    return f'{_get_user_collection(role)}/fcm_tokens'
-
-
-def _get_user_fcm_token_ref(role: str, user_id: str) -> firestore.CollectionReference:
+def _get_user_fcm_token_ref(role: str, user_id: str) -> Optional[firestore.CollectionReference]:
     """Get a reference to a user's FCM tokens subcollection."""
+    if _db is None:
+        return None
     return _db.collection(_get_user_collection(role)).document(user_id).collection('fcm_tokens')
 
 
@@ -161,6 +157,8 @@ async def save_fcm_token(token_data: Dict[str, str]) -> bool:
     """
     Save or update an FCM token for a user.
     """
+    if _db is None:
+        return False
     try:
         token = token_data.get('token', '')
         user_id = token_data.get('user_id', '')
@@ -195,6 +193,8 @@ async def remove_fcm_token(token: str, user_id: str, role: str) -> bool:
     """
     Remove an FCM token from the database.
     """
+    if _db is None:
+        return False
     try:
         # Remove from the user's FCM tokens subcollection
         token_ref = (
@@ -224,6 +224,8 @@ async def get_user_fcm_tokens(user_id: str, role: str) -> List[str]:
     """
     Get all FCM tokens for a specific user.
     """
+    if _db is None:
+        return []
     try:
         token_collection = (
             _db.collection(_get_user_collection(role))
@@ -246,6 +248,8 @@ async def remove_all_user_tokens(user_id: str, role: str) -> bool:
     """
     Remove all FCM tokens for a user.
     """
+    if _db is None:
+        return False
     try:
         token_collection = (
             _db.collection(_get_user_collection(role))
@@ -393,7 +397,7 @@ async def _send_single_token_notification(
             'body': body,
         }
         if data_payload:
-            data.update(data_payload)
+            data.update({str(k): str(v) for k, v in data_payload.items() if v is not None})
 
         # Create the message
         message = messaging.Message(

@@ -176,14 +176,32 @@ class LocationService {
         final response = await _dio.get(backendUrl);
         if (response.statusCode == 200 && response.data is Map) {
           final addr = response.data['address'] as String?;
-          if (addr != null && addr.isNotEmpty) {
+          if (addr != null &&
+              addr.isNotEmpty &&
+              !addr.startsWith('Sona College of Technology')) {
             return addr;
           }
         }
       } catch (_) {}
     }
 
-    // 3. Fallback to live GPS coordinate description if offline/reverse geocode fails
+    // 3. Try OpenStreetMap Nominatim reverse geocode directly
+    try {
+      final nomUrl =
+          'https://nominatim.openstreetmap.org/reverse?format=json&lat=$lat&lon=$lng&zoom=18&addressdetails=1';
+      final response = await _dio.get(
+        nomUrl,
+        options: Options(headers: {'User-Agent': 'PayanoApp/1.0'}),
+      );
+      if (response.statusCode == 200 && response.data is Map) {
+        final displayName = response.data['display_name'] as String?;
+        if (displayName != null && displayName.isNotEmpty) {
+          return displayName;
+        }
+      }
+    } catch (_) {}
+
+    // 4. Fallback to live GPS coordinate description if offline/reverse geocode fails
     return 'Current Location (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})';
   }
 

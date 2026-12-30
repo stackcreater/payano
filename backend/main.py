@@ -687,20 +687,46 @@ def get_phone_variants(query: str):
 async def db_find_user(collection: str, identifier: str) -> Optional[dict]:
     if not identifier:
         return None
-    # 1. By username
-    user = await db_query_where(collection, 'username', identifier)
+    clean_id = str(identifier).strip()
+    lower_id = clean_id.lower()
+    # 1. By username (exact, lowercase, or capitalized)
+    for uname in dict.fromkeys([clean_id, lower_id, clean_id.capitalize()]):
+        user = await db_query_where(collection, 'username', uname)
+        if user:
+            return user
+    user = await db_query_where(collection, 'usernameLower', lower_id)
     if user:
         return user
     # 2. By phone variants
-    for p in get_phone_variants(identifier):
+    for p in get_phone_variants(clean_id):
         user = await db_query_where(collection, 'phone', p)
         if user:
             return user
     # 3. By email
-    if '@' in identifier:
-        user = await db_query_where(collection, 'email', identifier)
-        if user:
-            return user
+    if '@' in clean_id:
+        for em in dict.fromkeys([lower_id, clean_id]):
+            user = await db_query_where(collection, 'email', em)
+            if user:
+                return user
+    # 4. Case-insensitive fallback scan for legacy accounts without usernameLower
+    if db is not None:
+        target_col = "payani" if collection == "users" else ("paakan" if collection == "drivers" else collection)
+        try:
+            for doc in db.collection(target_col).limit(500).stream():
+                data = doc.to_dict() or {}
+                uname = str(data.get('username', '')).strip().lower()
+                email_val = str(data.get('email', '')).strip().lower()
+                if (uname and uname == lower_id) or ('@' in clean_id and email_val == lower_id):
+                    merged = {**data, '_id': doc.id}
+                    _MEM_DB.setdefault(target_col, {})[doc.id] = merged
+                    return merged
+        except Exception as e:
+            print(f"Firestore case-insensitive lookup warning: {e}")
+    else:
+        target_col = "payani" if collection == "users" else ("paakan" if collection == "drivers" else collection)
+        for doc_id, item in _MEM_DB.get(target_col, {}).items():
+            if str(item.get('username', '')).strip().lower() == lower_id:
+                return {**item, '_id': doc_id}
     return None
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -769,6 +795,7 @@ async def signup(req: SignupRequest):
             "userId": uid,
             "driverCode": driver_code,
             "username": req.username.strip(),
+            "usernameLower": req.username.strip().lower(),
             "name": req.name.strip(),
             "phone": standard_phone,
             "passwordHash": password_hash,
@@ -793,6 +820,7 @@ async def signup(req: SignupRequest):
         user_data = {
             "uid": uid,
             "username": req.username.strip(),
+            "usernameLower": req.username.strip().lower(),
             "name": req.name.strip(),
             "phone": standard_phone,
             "passwordHash": password_hash,
@@ -1167,10 +1195,32 @@ async def places_geocode(lat: float = None, lng: float = None, address: str = No
     except Exception as e:
         print(f"[WARN] Mappls Geocode failed: {e}")
 
+    # Fallback to OpenStreetMap Nominatim for reverse geocoding before returning coordinates
+    if lat is not None and lng is not None:
+        try:
+            nom_url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lng}&zoom=18&addressdetails=1"
+            nom_req = urllib.request.Request(nom_url, headers={"User-Agent": "PayanoBackend/1.0"})
+            with urllib.request.urlopen(nom_req, timeout=5) as nom_resp:
+                nom_data = json.loads(nom_resp.read().decode())
+                display_name = nom_data.get("display_name")
+                if display_name:
+                    return {
+                        "status": "success",
+                        "address": display_name,
+                        "location": {"lat": lat, "lng": lng},
+                    }
+        except Exception as e:
+            print(f"[WARN] Nominatim reverse geocode failed: {e}")
+        return {
+            "status": "success",
+            "address": f"Current Location ({lat:.4f}, {lng:.4f})",
+            "location": {"lat": lat, "lng": lng},
+        }
+
     return {
         "status": "success",
-        "address": "Sona College of Technology, Junction Main Road, Salem",
-        "location": {"lat": 11.6756, "lng": 78.1470},
+        "address": "Current Location",
+        "location": {"lat": 11.6643, "lng": 78.1460},
     }
 
 @app.get("/routes/directions")

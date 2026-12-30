@@ -121,9 +121,9 @@ class UpstashRedis:
         except (ValueError, TypeError):
             return None
 
-    async def get_all_driver_locations() -> Dict[str, Dict[str, Any]]:
+    async def get_all_driver_locations(self) -> Dict[str, Dict[str, Any]]:
         """Retrieves location of all online drivers."""
-        pass # implemented in instance method below
+        return await self.get_online_driver_locations()
 
     async def get_online_driver_locations(self) -> Dict[str, Dict[str, Any]]:
         driver_ids = await self.exec_cmd("SMEMBERS", "drivers:online")

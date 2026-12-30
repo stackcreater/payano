@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_button.dart';
 import '../domain/ride_notifier.dart';
 
@@ -16,6 +17,11 @@ class SearchingDriverScreen extends ConsumerStatefulWidget {
 class _SearchingDriverScreenState extends ConsumerState<SearchingDriverScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _pulseController;
+
+  static const Color _headingNavy = Color(0xFF0F172A);
+  static const Color _subtitleGrey = Color(0xFF475569);
+  static const Color _addressText = Color(0xFF334155);
+  static const Color _cardBorder = Color(0xFFE2E8F0);
 
   @override
   void initState() {
@@ -34,7 +40,6 @@ class _SearchingDriverScreenState extends ConsumerState<SearchingDriverScreen>
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final rideState = ref.watch(rideNotifierProvider);
 
     // Auto navigate to active ride when driver is assigned
@@ -44,171 +49,220 @@ class _SearchingDriverScreenState extends ConsumerState<SearchingDriverScreen>
       });
     }
 
-    return Scaffold(
-      backgroundColor: isDark ? AppColors.backgroundDark : AppColors.backgroundDark,
-      body: SafeArea(
-        child: Column(
-          children: [
-            const SizedBox(height: 40),
-            // Header Title
-            const Text(
-              'Finding Nearby Driver',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Connecting with top rated Payano two-wheeler riders...',
-              style: TextStyle(
-                fontSize: 14,
-                color: Colors.white.withAlpha(180),
-              ),
-            ),
+    final pickupAddress = rideState.currentRide?.pickup.address ??
+        rideState.pickup?.address ??
+        'Pickup location';
+    final destinationAddress = rideState.currentRide?.destination.address ??
+        rideState.destination?.address ??
+        'Destination';
 
-            const Spacer(),
-
-            // Radar Pulse Animation Circle
-            Center(
-              child: AnimatedBuilder(
-                animation: _pulseController,
-                builder: (context, child) {
-                  return Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      // Outer Pulse Ring
-                      Container(
-                        width: 220 * _pulseController.value,
-                        height: 220 * _pulseController.value,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AppColors.primary.withAlpha((100 * (1 - _pulseController.value)).toInt()),
-                        ),
-                      ),
-                      // Inner Pulse Ring
-                      Container(
-                        width: 140 * _pulseController.value,
-                        height: 140 * _pulseController.value,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AppColors.primary.withAlpha((180 * (1 - _pulseController.value)).toInt()),
-                        ),
-                      ),
-                      // Center Brand Icon
-                      Container(
-                        width: 90,
-                        height: 90,
-                        decoration: BoxDecoration(
-                          color: AppColors.primary,
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppColors.primary.withAlpha(150),
-                              blurRadius: 20,
-                              spreadRadius: 4,
-                            ),
-                          ],
-                        ),
-                        child: const Icon(
-                          Icons.two_wheeler,
-                          size: 50,
-                          color: Colors.black,
-                        ),
-                      ),
-                    ],
-                  );
-                },
+    return Theme(
+      data: AppTheme.lightTheme.copyWith(
+        scaffoldBackgroundColor: Colors.white,
+        colorScheme: AppTheme.lightTheme.colorScheme.copyWith(
+          surface: Colors.white,
+        ),
+      ),
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        body: SafeArea(
+          child: Column(
+            children: [
+              const SizedBox(height: 40),
+              // Header Title
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 24),
+                child: Text(
+                  'Finding Nearby Driver',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: _headingNavy,
+                  ),
+                ),
               ),
-            ),
-
-            const Spacer(),
-
-            // Ride Details Card Overlay
-            Container(
-              margin: const EdgeInsets.all(20),
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: isDark ? AppColors.surfaceDark : Colors.white,
-                borderRadius: AppRadius.borderLg,
-                boxShadow: AppShadows.cardShadow(isDark),
+              const SizedBox(height: 6),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 24),
+                child: Text(
+                  'Connecting with top rated Payano two-wheeler riders...',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: _subtitleGrey,
+                  ),
+                ),
               ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            rideState.selectedCategory.iconData,
-                            color: rideState.selectedCategory.themeColor,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            rideState.selectedCategory.title,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: isDark ? AppColors.textPrimaryDark : AppColors.textPrimaryLight,
+
+              const Spacer(),
+
+              // Radar Pulse Animation Circle
+              Center(
+                child: AnimatedBuilder(
+                  animation: _pulseController,
+                  builder: (context, child) {
+                    return Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        // Outer Pulse Ring
+                        Container(
+                          width: 220 * _pulseController.value,
+                          height: 220 * _pulseController.value,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: AppColors.primary.withAlpha(
+                              (90 * (1 - _pulseController.value)).toInt(),
                             ),
                           ),
-                        ],
-                      ),
-                      Text(
-                        '₹${rideState.currentRide?.finalFare.toStringAsFixed(0) ?? "45"}',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? AppColors.textPrimaryDark : AppColors.textPrimaryLight,
                         ),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 24),
-                  Row(
-                    children: [
-                      const Icon(Icons.my_location, color: AppColors.success, size: 16),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          rideState.currentRide?.pickup.address ?? '',
-                          style: const TextStyle(fontSize: 13),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        // Inner Pulse Ring
+                        Container(
+                          width: 140 * _pulseController.value,
+                          height: 140 * _pulseController.value,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: AppColors.primary.withAlpha(
+                              (160 * (1 - _pulseController.value)).toInt(),
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      const Icon(Icons.location_on, color: AppColors.primary, size: 16),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          rideState.currentRide?.destination.address ?? '',
-                          style: const TextStyle(fontSize: 13),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        // Center Brand Icon
+                        Container(
+                          width: 90,
+                          height: 90,
+                          decoration: BoxDecoration(
+                            color: AppColors.primary,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: AppColors.primary.withAlpha(110),
+                                blurRadius: 20,
+                                spreadRadius: 4,
+                              ),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.two_wheeler,
+                            size: 50,
+                            color: Colors.white,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  AppButton(
-                    text: 'Cancel Request',
-                    variant: AppButtonVariant.danger,
-                    onPressed: () {
-                      ref.read(rideNotifierProvider.notifier).cancelRide('User cancelled');
-                      context.go('/home');
-                    },
-                  ),
-                ],
+                      ],
+                    );
+                  },
+                ),
               ),
-            ),
-          ],
+
+              const Spacer(),
+
+              // Ride Details Card Overlay
+              Container(
+                margin: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: AppRadius.borderLg,
+                  border: Border.all(color: _cardBorder, width: 1),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Icon(
+                                rideState.selectedCategory.iconData,
+                                color: AppColors.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  rideState.selectedCategory.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: _headingNavy,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Text(
+                          '₹${rideState.currentRide?.finalFare.toStringAsFixed(0) ?? "45"}',
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: _headingNavy,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 24, color: _cardBorder),
+                    Row(
+                      children: [
+                        const Icon(Icons.my_location, color: AppColors.success, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            pickupAddress,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: _addressText,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        const Icon(Icons.location_on, color: AppColors.primary, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            destinationAddress,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: _addressText,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    AppButton(
+                      text: 'Cancel Request',
+                      variant: AppButtonVariant.danger,
+                      onPressed: () {
+                        ref.read(rideNotifierProvider.notifier).cancelRide('User cancelled');
+                        context.go('/home');
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
