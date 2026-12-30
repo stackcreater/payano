@@ -33,6 +33,7 @@ class _DocumentVerificationScreenState
   final _upiFormKey = GlobalKey<FormState>();
 
   bool _isSubmitting = false;
+  bool _isRefreshingStatus = false;
   bool _showDriverReview = false;
   String? _error;
 
@@ -1200,25 +1201,67 @@ class _DocumentVerificationScreenState
                     SizedBox(
                       width: double.infinity,
                       height: 48,
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          await ref
-                              .read(authServiceProvider)
-                              .reloadUser(user.uid, preferredRole: user.role);
-                        },
-                        icon: const Icon(Icons.refresh_rounded, color: _blue),
-                        label: const Text(
-                          'Refresh Status',
-                          style: TextStyle(
-                            color: _blue,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                      child: OutlinedButton(
+                        onPressed: _isRefreshingStatus
+                            ? null
+                            : () async {
+                                setState(() => _isRefreshingStatus = true);
+                                try {
+                                  await ref
+                                      .read(authServiceProvider)
+                                      .reloadUser(user.uid, preferredRole: user.role);
+                                  final refreshed =
+                                      ref.read(authServiceProvider).currentUser;
+                                  if (refreshed != null) {
+                                    ref
+                                        .read(authStateProvider.notifier)
+                                        .setUser(refreshed);
+                                  }
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _isRefreshingStatus = false);
+                                  }
+                                }
+                              },
                         style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: _blue),
+                          backgroundColor: Colors.white,
+                          side: const BorderSide(color: _blue, width: 1.5),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14),
                           ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_isRefreshingStatus)
+                              const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: _blue,
+                                ),
+                              )
+                            else
+                              const Icon(Icons.refresh_rounded,
+                                  color: _blue, size: 20),
+                            const SizedBox(width: 8),
+                            const Flexible(
+                              child: Text(
+                                'Refresh Status',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: _blue,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),

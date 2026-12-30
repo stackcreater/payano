@@ -49,6 +49,10 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
       context.go('/admin');
       return;
     }
+    if (role == UserRole.rider && !profileSetupCompleted) {
+      context.go('/profile-setup');
+      return;
+    }
     // Guard will redirect to /verify-documents if docs not submitted
     context.go('/verify-documents');
   }
@@ -233,17 +237,16 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       flex: 4,
-                      child: Container(
+                      child: SizedBox(
                         height: cardWidth * 0.42,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFE8EFF8),
-                          shape: BoxShape.circle,
-                        ),
                         child: Center(
-                          child: Icon(
-                            Icons.person_add_alt_1,
-                            size: cardWidth * 0.18,
-                            color: const Color(0xFF2563EB),
+                          child: ClipOval(
+                            child: Image.asset(
+                              'assets/images/signup_badge.png',
+                              width: cardWidth * 0.38,
+                              height: cardWidth * 0.38,
+                              fit: BoxFit.contain,
+                            ),
                           ),
                         ),
                       ),

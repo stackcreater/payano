@@ -523,6 +523,12 @@ class ProfileUpdateRequest(BaseModel):
     phone: Optional[str] = None
     profileImage: Optional[str] = None
     savedLocations: Optional[list] = None
+    department: Optional[str] = None
+    yearOfStudy: Optional[str] = None
+    gender: Optional[str] = None
+    emergencyContacts: Optional[list] = None
+    profileSetupCompleted: Optional[bool] = None
+    profileCompleted: Optional[bool] = None
 
 # ─── JWT Helpers ──────────────────────────────────────────────────────
 def create_token(payload: dict, expire_days: int = 30) -> str:
@@ -2661,17 +2667,29 @@ async def update_profile(req: ProfileUpdateRequest):
         raise HTTPException(status_code=404, detail="User not found")
 
     update_fields = {}
-    if req.name is not None: update_fields["name"] = req.name
-    if req.email is not None: update_fields["email"] = req.email
-    if req.phone is not None: update_fields["phone"] = req.phone
+    if req.name is not None and req.name.strip(): update_fields["name"] = req.name.strip()
+    if req.email is not None and req.email.strip(): update_fields["email"] = req.email.strip().lower()
+    if req.phone is not None and req.phone.strip(): update_fields["phone"] = req.phone.strip()
     if req.profileImage is not None: update_fields["profileImage"] = req.profileImage
     if req.savedLocations is not None: update_fields["savedLocations"] = req.savedLocations
+    if req.department is not None and req.department.strip(): update_fields["department"] = req.department.strip()
+    if req.yearOfStudy is not None and req.yearOfStudy.strip(): update_fields["yearOfStudy"] = req.yearOfStudy.strip()
+    if req.gender is not None and req.gender.strip(): update_fields["gender"] = req.gender.strip()
+    if req.emergencyContacts is not None: update_fields["emergencyContacts"] = req.emergencyContacts
+    if req.profileSetupCompleted is True or req.profileCompleted is True:
+        update_fields["profileSetupCompleted"] = True
+        update_fields["profileCompleted"] = True
     update_fields["updatedAt"] = datetime.now(timezone.utc).isoformat()
 
     await db_update(collection, req.userId, update_fields)
-    updated_user = await db_get(collection, req.userId)
+    updated_user = dict(await db_get(collection, req.userId) or {})
     updated_user.pop("password", None)
+    updated_user.pop("passwordHash", None)
     updated_user.pop("_id", None)
+    if req.role == 'driver':
+        await redis_client.cache_driver(req.userId, updated_user)
+    else:
+        await redis_client.cache_user(req.userId, updated_user)
 
     return {"status": "success", "message": "Profile updated successfully", "user": updated_user}
 

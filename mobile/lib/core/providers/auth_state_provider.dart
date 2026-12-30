@@ -31,7 +31,9 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
         .catchError((_) {});
     return AuthState(
       isAuthenticated: true,
-      isProfileComplete: user.profileSetupCompleted || user.name.isNotEmpty,
+      isProfileComplete: user.role != UserRole.rider ||
+          user.profileSetupCompleted ||
+          user.documentsSubmitted,
       isDocumentsSubmitted: user.documentsSubmitted,
       isDocumentsVerified: user.documentsVerified,
       role: user.role,

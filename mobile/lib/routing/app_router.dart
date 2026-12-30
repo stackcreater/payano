@@ -89,6 +89,12 @@ class AppRouter {
           return '/admin';
         }
 
+        // Payani (rider) must complete Profile Setup once before document verification / home
+        if (authState.role == userModel.UserRole.rider && !authState.isProfileComplete) {
+          if (isPublic || location == '/profile-setup') return null;
+          return '/profile-setup';
+        }
+
         // Logged in but docs not submitted → force to verification
         if (!authState.isDocumentsSubmitted) {
           if (isPublic || isAuthOnly) return null;

@@ -107,6 +107,8 @@ class UserModel {
   final bool profileSetupCompleted;
 
   // Extended profile fields
+  final String department;
+  final String yearOfStudy;
   final String gender;
   final String dob;
   final List<String> emergencyContacts;
@@ -137,6 +139,8 @@ class UserModel {
     this.photoStatus = DocStatus.notUploaded,
     this.studentIdStatus = DocStatus.notUploaded,
     this.profileSetupCompleted = false,
+    this.department = '',
+    this.yearOfStudy = '',
     this.gender = '',
     this.dob = '',
     this.emergencyContacts = const [],
@@ -205,6 +209,9 @@ class UserModel {
         'photoStatus': photoStatus.name,
         'studentIdStatus': studentIdStatus.name,
         'profileSetupCompleted': profileSetupCompleted,
+        'profileCompleted': profileSetupCompleted,
+        'department': department,
+        'yearOfStudy': yearOfStudy,
         'gender': gender,
         'dob': dob,
         'emergencyContacts': emergencyContacts,
@@ -263,7 +270,10 @@ class UserModel {
       vehicleRcStatus: ds(map['vehicleRcStatus']?.toString()),
       photoStatus: ds(map['photoStatus']?.toString()),
       studentIdStatus: ds(map['studentIdStatus']?.toString()),
-      profileSetupCompleted: map['profileSetupCompleted'] == true,
+      profileSetupCompleted:
+          map['profileSetupCompleted'] == true || map['profileCompleted'] == true,
+      department: (map['department'] ?? '').toString(),
+      yearOfStudy: (map['yearOfStudy'] ?? '').toString(),
       gender: (map['gender'] ?? '').toString(),
       dob: (map['dob'] ?? '').toString(),
       emergencyContacts: (map['emergencyContacts'] as List<dynamic>?)
@@ -298,6 +308,8 @@ class UserModel {
     DocStatus? photoStatus,
     DocStatus? studentIdStatus,
     bool? profileSetupCompleted,
+    String? department,
+    String? yearOfStudy,
     String? gender,
     String? dob,
     List<String>? emergencyContacts,
@@ -327,6 +339,8 @@ class UserModel {
       photoStatus: photoStatus ?? this.photoStatus,
       studentIdStatus: studentIdStatus ?? this.studentIdStatus,
       profileSetupCompleted: profileSetupCompleted ?? this.profileSetupCompleted,
+      department: department ?? this.department,
+      yearOfStudy: yearOfStudy ?? this.yearOfStudy,
       gender: gender ?? this.gender,
       dob: dob ?? this.dob,
       emergencyContacts: emergencyContacts ?? this.emergencyContacts,

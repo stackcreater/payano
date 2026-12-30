@@ -785,6 +785,8 @@ class AuthService {
   Future<void> updateProfile({
     required String name,
     required String email,
+    String? department,
+    String? yearOfStudy,
     String? gender,
     String? dob,
     String? emergencyContact,
@@ -793,17 +795,29 @@ class AuthService {
 
     final role = _currentUser!.role;
     final uid = _currentUser!.uid;
+    final cleanName = name.trim().isNotEmpty ? name.trim() : _currentUser!.name;
+    final cleanEmail = email.trim().isNotEmpty ? email.trim().toLowerCase() : _currentUser!.email;
+    final cleanDept = (department != null && department.trim().isNotEmpty)
+        ? department.trim()
+        : _currentUser!.department;
+    final cleanYear = (yearOfStudy != null && yearOfStudy.trim().isNotEmpty)
+        ? yearOfStudy.trim()
+        : _currentUser!.yearOfStudy;
+    final cleanGender = (gender != null && gender.trim().isNotEmpty)
+        ? gender.trim()
+        : _currentUser!.gender;
+    final cleanDob = (dob != null && dob.trim().isNotEmpty) ? dob.trim() : _currentUser!.dob;
 
-    final updatedContacts = emergencyContact != null && emergencyContact.isNotEmpty
-        ? [emergencyContact, ..._currentUser!.emergencyContacts]
+    final updatedContacts = emergencyContact != null && emergencyContact.trim().isNotEmpty
+        ? [emergencyContact.trim(), ..._currentUser!.emergencyContacts.where((c) => c != emergencyContact.trim())]
         : _currentUser!.emergencyContacts;
 
     _currentUser = UserModel(
       uid: uid,
       username: _currentUser!.username,
       phone: _currentUser!.phone,
-      name: name,
-      email: email.isNotEmpty ? email : _currentUser!.email,
+      name: cleanName,
+      email: cleanEmail,
       profileImage: _currentUser!.profileImage,
       role: role,
       rating: _currentUser!.rating,
@@ -812,38 +826,74 @@ class AuthService {
       verificationStatus: _currentUser!.verificationStatus,
       studentVerificationStatus: _currentUser!.studentVerificationStatus,
       profileSetupCompleted: role == UserRole.rider ? true : _currentUser!.profileSetupCompleted,
-      gender: gender ?? _currentUser!.gender,
-      dob: dob ?? _currentUser!.dob,
+      department: cleanDept,
+      yearOfStudy: cleanYear,
+      gender: cleanGender,
+      dob: cleanDob,
       emergencyContacts: updatedContacts,
     );
 
     final updateData = <String, dynamic>{
-      'name': name,
-      'email': email.isNotEmpty ? email : _currentUser!.email,
+      'uid': uid,
+      'name': cleanName,
+      if (cleanEmail.isNotEmpty) 'email': cleanEmail,
+      'updatedAt': DateTime.now().toIso8601String(),
     };
 
+    if (role == UserRole.rider) {
+      updateData['profileSetupCompleted'] = true;
+      updateData['profileCompleted'] = true;
+      if (cleanDept.isNotEmpty) updateData['department'] = cleanDept;
+      if (cleanYear.isNotEmpty) updateData['yearOfStudy'] = cleanYear;
+      if (cleanGender.isNotEmpty) updateData['gender'] = cleanGender;
+      if (cleanDob.isNotEmpty) updateData['dob'] = cleanDob;
+      if (updatedContacts.isNotEmpty) {
+        updateData['emergencyContacts'] = updatedContacts;
+      }
+    }
+
+    // 1. Persist via FastAPI backend (Admin SDK) so profileCompleted is guaranteed saved
+    try {
+      final dio = Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 15),
+      ));
+      await dio.put(
+        '${AppConfig.apiBaseUrl}/auth/profile',
+        data: {
+          'userId': uid,
+          'role': role == UserRole.driver ? 'driver' : 'rider',
+          'name': cleanName,
+          if (cleanEmail.isNotEmpty) 'email': cleanEmail,
+          if (cleanDept.isNotEmpty) 'department': cleanDept,
+          if (cleanYear.isNotEmpty) 'yearOfStudy': cleanYear,
+          if (cleanGender.isNotEmpty) 'gender': cleanGender,
+          if (updatedContacts.isNotEmpty) 'emergencyContacts': updatedContacts,
+          if (role == UserRole.rider) 'profileSetupCompleted': true,
+          if (role == UserRole.rider) 'profileCompleted': true,
+        },
+      );
+    } catch (e) {
+      debugPrint('[AuthService] Backend profile update warning: $e');
+    }
+
+    // 2. Persist to Firestore (merge only, never overwrite existing fields with empty/null)
     try {
       if (role == UserRole.driver) {
         await _firestore
             .collection('paakan')
             .doc(uid)
-            .update(updateData)
-            .timeout(const Duration(seconds: 3));
+            .set(updateData, SetOptions(merge: true))
+            .timeout(const Duration(seconds: 5));
       } else {
-        updateData['profileSetupCompleted'] = true;
-        if (gender != null) updateData['gender'] = gender;
-        if (dob != null) updateData['dob'] = dob;
-        if (emergencyContact != null && emergencyContact.isNotEmpty) {
-          updateData['emergencyContacts'] = updatedContacts;
-        }
         await _firestore
             .collection('payani')
             .doc(uid)
             .set(updateData, SetOptions(merge: true))
-            .timeout(const Duration(seconds: 3));
+            .timeout(const Duration(seconds: 5));
       }
     } catch (e) {
-      // Offline / network fallback: local state is already updated in memory
+      debugPrint('[AuthService] Firestore profile update warning: $e');
     }
 
     _authStateController.add(_currentUser);

@@ -39,7 +39,9 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
     if (user != null) {
       _nameController.text = user.name;
       if (user.profileImage.isNotEmpty) _selectedImage = user.profileImage;
-      if (user.gender.isNotEmpty) _selectedGender = user.gender;
+      if (_departments.contains(user.department)) _selectedDepartment = user.department;
+      if (_years.contains(user.yearOfStudy)) _selectedYear = user.yearOfStudy;
+      if (_genders.contains(user.gender)) _selectedGender = user.gender;
       if (user.emergencyContacts.isNotEmpty) {
         _emergencyContactController.text = user.emergencyContacts.first;
       }
@@ -182,24 +184,46 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
     );
   }
 
-  void _continue() {
-    if (_nameController.text.isEmpty) return;
+  Future<void> _continue() async {
+    final cleanName = _nameController.text.trim();
+    if (cleanName.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter your full name')),
+      );
+      return;
+    }
 
-    // Immediately advance UI step for instantaneous feedback
-    setState(() {
-      _isLoading = false;
-      _currentStep = 1;
-    });
+    setState(() => _isLoading = true);
 
-    // Save profile asynchronously in background without blocking screen transition
-    ref.read(authServiceProvider).updateProfile(
-          name: _nameController.text.trim(),
-          email: '',
-          gender: _selectedGender,
-          emergencyContact: _emergencyContactController.text.trim().isNotEmpty
-              ? _emergencyContactController.text.trim()
-              : null,
+    try {
+      await ref.read(authServiceProvider).updateProfile(
+            name: cleanName,
+            email: '',
+            department: _selectedDepartment,
+            yearOfStudy: _selectedYear,
+            gender: _selectedGender,
+            emergencyContact: _emergencyContactController.text.trim().isNotEmpty
+                ? _emergencyContactController.text.trim()
+                : null,
+          );
+      final updatedUser = ref.read(authServiceProvider).currentUser;
+      if (updatedUser != null) {
+        ref.read(authStateProvider.notifier).setUser(updatedUser);
+      }
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _currentStep = 1;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save profile: $e')),
         );
+      }
+    }
   }
 
   @override
@@ -646,7 +670,15 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
           const SizedBox(height: 32),
           AppButton(
             text: 'Continue to Verification',
-            onPressed: () => context.go('/student-verification'),
+            onPressed: () {
+              final current = ref.read(currentUserProvider) ??
+                  ref.read(authServiceProvider).currentUser;
+              if (current != null && current.documentsVerified) {
+                context.go('/home');
+              } else {
+                context.go('/verify-documents');
+              }
+            },
             icon: Icons.arrow_forward,
           ),
           const SizedBox(height: 24),
