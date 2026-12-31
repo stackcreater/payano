@@ -63,6 +63,19 @@ class _DriverHomeScreenState extends ConsumerState<DriverHomeScreen> {
   }
 
   Future<void> _goOnlineWithGps(DriverFlowNotifier notifier) async {
+    final currentUser = ref.read(authServiceProvider).currentUser;
+    if (currentUser == null || !currentUser.documentsVerified) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Your Paakan account is pending admin approval. You can go online once verified.'),
+            backgroundColor: Color(0xFFD97706),
+          ),
+        );
+      }
+      return;
+    }
+
     final locService = ref.read(locationServiceProvider);
     final alreadyGranted = await locService.hasPermissionWithoutPrompt();
     if (!alreadyGranted && mounted) {

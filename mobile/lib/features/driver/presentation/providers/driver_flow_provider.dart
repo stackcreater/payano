@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../../../core/config/app_config.dart';
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -257,67 +258,80 @@ class DriverFlowNotifier extends StateNotifier<DriverFlowState> {
           ),
         );
 
+  Timer? _ridePollTimer;
+
   void goOnline() {
     state = state.copyWith(
       isOnline: true,
       tripState: DriverTripState.onlineSearching,
     );
+    _startPollingAvailableRides();
+  }
+
+  void _startPollingAvailableRides() {
+    _ridePollTimer?.cancel();
     _checkForIncomingLiveRide();
+    _ridePollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (mounted && state.isOnline && state.tripState == DriverTripState.onlineSearching) {
+        _checkForIncomingLiveRide();
+      }
+    });
   }
 
   Future<void> _checkForIncomingLiveRide() async {
-    // 1. Check backend REST API /rides/latest for passenger's live request
+    // Poll backend GET /rides/available (5 KM radius, verified & online Paakan only)
     try {
+      const storage = FlutterSecureStorage();
+      final token = await storage.read(key: 'jwt_token');
+      final driverId = await storage.read(key: 'user_uid');
       final dio = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 3),
-        receiveTimeout: const Duration(seconds: 3),
+        connectTimeout: const Duration(seconds: 4),
+        receiveTimeout: const Duration(seconds: 4),
       ));
-      final resp = await dio.get('${AppConfig.apiBaseUrl}/rides/latest');
+      final resp = await dio.get(
+        '${AppConfig.apiBaseUrl}/rides/available',
+        queryParameters: {
+          if (driverId != null && driverId.isNotEmpty) 'driverId': driverId,
+          'radius_km': 5.0,
+        },
+        options: Options(
+          headers: token != null && token.isNotEmpty ? {'Authorization': 'Bearer $token'} : null,
+        ),
+      );
       if (resp.statusCode == 200 && resp.data is Map && resp.data['status'] == 'success') {
-        final ride = resp.data['ride'];
-        if (ride != null && mounted && state.isOnline && state.tripState == DriverTripState.onlineSearching) {
+        final rides = resp.data['rides'] as List?;
+        if (rides != null && rides.isNotEmpty && mounted && state.isOnline && state.tripState == DriverTripState.onlineSearching) {
+          final ride = Map<String, dynamic>.from(rides.first as Map);
           final pickupMap = ride['pickup'] is Map ? ride['pickup'] : {};
           final destMap = ride['destination'] is Map ? ride['destination'] : {};
 
-          final pickupAddr = (pickupMap['address'] as String?)?.isNotEmpty == true
-              ? pickupMap['address'] as String
-              : 'Sona College Campus Area, Salem';
-          final destAddr = (destMap['address'] as String?)?.isNotEmpty == true
-              ? destMap['address'] as String
-              : 'Sona College of Technology, Junction Main Road, Salem';
-          final riderName = (ride['passengerName'] as String?)?.isNotEmpty == true
-              ? ride['passengerName'] as String
-              : 'Student Rider';
-          final otp = (ride['startOtp'] as String?)?.isNotEmpty == true
-              ? ride['startOtp'] as String
-              : '4582';
+          final pickupAddr = (pickupMap['address'] ?? '').toString().trim();
+          final destAddr = (destMap['address'] ?? '').toString().trim();
+          final riderName = (ride['passengerName'] ?? 'Payani').toString().trim();
+          final totalFare = (ride['estimatedFare'] as num?)?.toDouble() ?? 25.0;
+          final dropKm = (ride['distanceKm'] as num?)?.toDouble() ?? 1.0;
 
           triggerRideOfferWithDetails(
-            riderName: riderName,
-            pickupName: 'Passenger Live GPS',
-            pickupAddress: pickupAddr,
-            dropName: 'Sona College of Technology',
-            dropAddress: destAddr,
-            pickupKm: 0.8,
-            dropKm: 3.5,
-            totalFare: 38.0,
-            driverEarnings: 30.0,
-            pin: otp,
+            rideId: (ride['id'] ?? '').toString(),
+            riderName: riderName.isNotEmpty ? riderName : 'Payani',
+            pickupName: 'Passenger Pickup',
+            pickupAddress: pickupAddr.isNotEmpty ? pickupAddr : 'Live GPS Pickup',
+            dropName: destAddr.isNotEmpty ? destAddr.split(',').first : 'Destination',
+            dropAddress: destAddr.isNotEmpty ? destAddr : 'Selected Destination',
+            pickupKm: 0.5,
+            dropKm: dropKm,
+            totalFare: totalFare,
+            driverEarnings: double.parse((totalFare * 0.85).toStringAsFixed(2)),
+            pin: '',
           );
           return;
         }
       }
     } catch (_) {}
-
-    // 2. Interactive simulated offer fallback after 3.5s
-    Future.delayed(const Duration(milliseconds: 3500), () {
-      if (mounted && state.isOnline && state.tripState == DriverTripState.onlineSearching) {
-        triggerRideOffer();
-      }
-    });
   }
 
   void triggerRideOfferWithDetails({
+    String? rideId,
     required String riderName,
     required String pickupName,
     required String pickupAddress,
@@ -331,9 +345,9 @@ class DriverFlowNotifier extends StateNotifier<DriverFlowState> {
   }) {
     _countdownTimer?.cancel();
     final updatedRide = DriverActiveRide(
-      id: 'ride_${DateTime.now().millisecondsSinceEpoch}',
+      id: (rideId != null && rideId.isNotEmpty) ? rideId : 'ride_${DateTime.now().millisecondsSinceEpoch}',
       riderName: riderName,
-      riderPhoto: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400',
+      riderPhoto: '',
       passengerCount: 1,
       pickupName: pickupName,
       pickupAddress: pickupAddress,
@@ -367,6 +381,7 @@ class DriverFlowNotifier extends StateNotifier<DriverFlowState> {
 
   void goOffline() {
     _countdownTimer?.cancel();
+    _ridePollTimer?.cancel();
     state = state.copyWith(
       isOnline: false,
       tripState: DriverTripState.offline,
