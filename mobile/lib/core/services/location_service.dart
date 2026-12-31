@@ -343,12 +343,11 @@ class LocationService {
 
   FirebaseFirestore get _firestore => FirebaseFirestore.instance;
 
-  /// Stream real online drivers from Cloud Firestore.
-  /// Dynamically computes distance from rider's coordinates and returns nearby drivers.
+  /// Stream real online, approved, available drivers from Cloud Firestore within 5 KM.
   Stream<List<DriverModel>> streamNearbyOnlineDrivers(
     double centerLat,
     double centerLng, {
-    double radiusKm = 15.0,
+    double radiusKm = 5.0,
   }) {
     return _firestore
         .collection('paakan')
@@ -359,6 +358,9 @@ class LocationService {
       for (final doc in snapshot.docs) {
         try {
           final data = doc.data();
+          final vStatus = (data['verificationStatus'] ?? '').toString().trim().toLowerCase();
+          if (vStatus != 'approved' && vStatus != 'verified') continue;
+          if (data['isAvailable'] == false) continue;
           data['id'] = doc.id;
           final driver = DriverModel.fromMap(data);
           final dist = calculateDistanceKm(
@@ -383,11 +385,11 @@ class LocationService {
     });
   }
 
-  /// One-time asynchronous fetch of real online drivers from Cloud Firestore
+  /// One-time asynchronous fetch of real online, approved, available drivers within 5 KM.
   Future<List<DriverModel>> getNearbyOnlineDrivers(
     double centerLat,
     double centerLng, {
-    double radiusKm = 15.0,
+    double radiusKm = 5.0,
   }) async {
     try {
       final snap = await _firestore
@@ -400,6 +402,9 @@ class LocationService {
       for (final doc in snap.docs) {
         try {
           final data = doc.data();
+          final vStatus = (data['verificationStatus'] ?? '').toString().trim().toLowerCase();
+          if (vStatus != 'approved' && vStatus != 'verified') continue;
+          if (data['isAvailable'] == false) continue;
           data['id'] = doc.id;
           final driver = DriverModel.fromMap(data);
           final dist = calculateDistanceKm(
@@ -414,13 +419,11 @@ class LocationService {
         } catch (_) {}
       }
 
-      if (drivers.isNotEmpty) {
-        return drivers;
-      }
+      return drivers;
     } catch (e) {
       debugPrint('[LocationService] getNearbyOnlineDrivers error: $e');
+      return [];
     }
-    return getNearbyTwoWheelerDrivers(centerLat, centerLng);
   }
 
   /// Nearby active two-wheeler drivers dynamically distributed around the rider's live coordinates

@@ -1308,6 +1308,9 @@ def _is_driver_approved_for_rides(driver_doc: Optional[dict]) -> bool:
 @app.get("/rides/available")
 async def get_available_rides(
     driverId: Optional[str] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    radius_km: float = 5.0,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ):
     resolved_driver_id = (driverId or '').strip()
@@ -1318,6 +1321,9 @@ async def get_available_rides(
         except Exception:
             pass
 
+    driver_doc = None
+    driver_lat = lat
+    driver_lng = lng
     if resolved_driver_id:
         driver_doc = await db_get('paakan', resolved_driver_id)
         if driver_doc and not _is_driver_approved_for_rides(driver_doc):
@@ -1325,6 +1331,13 @@ async def get_available_rides(
                 status_code=403,
                 detail="Only verified and approved Paakan drivers can view ride requests.",
             )
+        if driver_doc:
+            if driver_doc.get("isOnline") is False or driver_doc.get("isAvailable") is False or driver_doc.get("activeRideId"):
+                return {"status": "success", "rides": []}
+            if driver_lat is None:
+                driver_lat = driver_doc.get("latitude")
+            if driver_lng is None:
+                driver_lng = driver_doc.get("longitude")
 
     searching = await db_find("rides", "status", "SEARCHING", limit=25)
     requested = await db_find("rides", "status", "REQUESTED", limit=25)
@@ -1338,6 +1351,17 @@ async def get_available_rides(
         rejected_by = r.get("rejectedBy") or []
         if resolved_driver_id and resolved_driver_id in rejected_by:
             continue
+        # Enforce 5 KM radius when driver coordinates and pickup coordinates are available
+        pickup = r.get("pickup") or {}
+        p_lat = pickup.get("latitude")
+        p_lng = pickup.get("longitude")
+        if driver_lat is not None and driver_lng is not None and p_lat is not None and p_lng is not None:
+            try:
+                dist = calculate_haversine_distance(float(driver_lat), float(driver_lng), float(p_lat), float(p_lng))
+                if dist > radius_km:
+                    continue
+            except (TypeError, ValueError):
+                pass
         safe_ride = {k: v for k, v in r.items() if k not in ('startOtp', '_id')}
         available.append(safe_ride)
     return {"status": "success", "rides": available}
@@ -1435,6 +1459,25 @@ async def accept_ride(
         )
 
     async with _ride_accept_lock:
+        # Prevent double-booking: one driver can only have one active ride at a time
+        latest_driver = await db_get("paakan", caller_driver_id) if caller_driver_id else None
+        if latest_driver and (latest_driver.get("isAvailable") is False or latest_driver.get("activeRideId")):
+            raise HTTPException(
+                status_code=409,
+                detail="Driver Unavailable: Driver already has an active ride.",
+            )
+        for existing_r in _MEM_DB.get("rides", {}).values():
+            if (
+                existing_r.get("driverId") == caller_driver_id
+                and existing_r.get("id") != req.rideId
+                and str(existing_r.get("status", "")).upper()
+                in ("DRIVER_ASSIGNED", "DRIVER_ARRIVING", "DRIVER_ARRIVED", "TRIP_STARTED")
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Driver Unavailable: Driver already has an active ride.",
+                )
+
         ride = await db_get("rides", req.rideId)
         if not ride:
             raise HTTPException(status_code=404, detail="Ride not found")
@@ -1492,7 +1535,11 @@ async def accept_ride(
             await db_update("rides", req.rideId, update_data)
 
         if driver_doc:
-            await db_update("paakan", caller_driver_id, {"isAvailable": False, "updatedAt": now})
+            await db_update(
+                "paakan",
+                caller_driver_id,
+                {"isAvailable": False, "activeRideId": req.rideId, "updatedAt": now},
+            )
 
     merged_ride = {**ride, **update_data}
     await redis_client.cache_ride(req.rideId, merged_ride)
@@ -2307,6 +2354,7 @@ async def api_confirm_payment(
                         "ridesCompleted": curr_rides + 1,
                         "rewardsPoints": curr_rewards + 10,
                         "isAvailable": True,
+                        "activeRideId": None,
                         "updatedAt": now,
                     })
 
@@ -2321,6 +2369,7 @@ async def api_confirm_payment(
                 drv["ridesCompleted"] = int(drv.get("ridesCompleted", 0)) + 1
                 drv["rewardsPoints"] = int(drv.get("rewardsPoints", 0)) + 10
                 drv["isAvailable"] = True
+                drv["activeRideId"] = None
         else:
             await db_update("rides", ride_id, update_data)
             await db_set("wallet_transactions", ledger_id, ledger_entry)
@@ -2339,6 +2388,7 @@ async def api_confirm_payment(
                         "ridesCompleted": curr_rides + 1,
                         "rewardsPoints": curr_rewards + 10,
                         "isAvailable": True,
+                        "activeRideId": None,
                         "updatedAt": now,
                     })
 

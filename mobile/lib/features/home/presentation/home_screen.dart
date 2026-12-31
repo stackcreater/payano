@@ -59,38 +59,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final List<String> _extraStops = [];
   List<LatLng> _routePoints = [];
 
-  // Curated Popular Destinations in Salem, Tamil Nadu
-  static final List<Map<String, dynamic>> _recentDestinations = [
-    {
-      'title': 'Salem Junction Railway Station',
-      'subtitle': 'Suramangalam Main Road, Salem, Tamil Nadu, India',
-      'lat': 11.6648,
-      'lng': 78.1460,
-      'isFavorite': false,
-    },
-    {
-      'title': 'Salem New Bus Stand',
-      'subtitle': 'Meyyanur Bypass Road, Salem, Tamil Nadu, India',
-      'lat': 11.6620,
-      'lng': 78.1570,
-      'isFavorite': false,
-    },
-    {
-      'title': 'Five Roads Junction',
-      'subtitle': 'Fairlands, Salem Central, Tamil Nadu, India',
-      'lat': 11.6730,
-      'lng': 78.1610,
-      'isFavorite': false,
-    },
-    {
-      'title': 'AVR Roundana',
-      'subtitle': 'Junction Main Road, Salem, Tamil Nadu, India',
-      'lat': 11.6780,
-      'lng': 78.1510,
-      'isFavorite': false,
-    },
-  ];
-
   @override
   void initState() {
     super.initState();

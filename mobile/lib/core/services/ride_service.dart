@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../config/app_config.dart';
 import '../network/rate_limit_interceptor.dart';
 
@@ -59,12 +60,20 @@ class RideService {
 
   String get _baseUrl => AppConfig.apiBaseUrl;
 
+  Future<Map<String, String>> _authHeaders() async {
+    try {
+      const storage = FlutterSecureStorage();
+      final token = await storage.read(key: 'jwt_token');
+      if (token != null && token.isNotEmpty) {
+        return {'Authorization': 'Bearer $token'};
+      }
+    } catch (_) {}
+    return {};
+  }
+
   // ─── Create Ride ──────────────────────────────────────────────────────────
 
   /// Create a new ride via POST /rides/create
-  /// Returns a [CreatedRide] with the rideId and startOtp on success.
-  /// On failure (backend unreachable), generates a local ride ID so the app
-  /// continues to work in offline/demo mode.
   Future<CreatedRide> createRide({
     required String passengerId,
     required String passengerName,
@@ -102,30 +111,18 @@ class RideService {
       if (promoCode != null && promoCode.isNotEmpty) 'promoCode': promoCode,
     };
 
-    try {
-      final response = await _dio.post('$_baseUrl/rides/create', data: payload);
-      if (response.statusCode == 201 && response.data != null) {
-        final rideData = response.data['ride'] as Map<String, dynamic>? ?? response.data;
-        debugPrint('RideService: Ride created ${rideData['id']}');
-        return CreatedRide.fromJson(rideData);
-      }
-      throw Exception('Unexpected response: ${response.statusCode}');
-    } catch (e) {
-      debugPrint('RideService: createRide failed ($e). Using local fallback ride.');
-      // Graceful fallback: generate a local ride ID so the app keeps working
-      final localId = 'ride_${DateTime.now().millisecondsSinceEpoch}';
-      return CreatedRide(
-        id: localId,
-        startOtp: _generateOtp(),
-        status: 'SEARCHING',
-        pickup: {'address': pickupAddress, 'latitude': pickupLat, 'longitude': pickupLng},
-        destination: {'address': destinationAddress, 'latitude': destinationLat, 'longitude': destinationLng},
-        vehicleType: category,
-        passengerId: passengerId,
-        passengerName: passengerName,
-        passengerPhone: passengerPhone,
-      );
+    final headers = await _authHeaders();
+    final response = await _dio.post(
+      '$_baseUrl/rides/create',
+      data: payload,
+      options: Options(headers: headers),
+    );
+    if ((response.statusCode == 201 || response.statusCode == 200) && response.data != null) {
+      final rideData = response.data['ride'] as Map<String, dynamic>? ?? response.data;
+      debugPrint('RideService: Ride created ${rideData['id']}');
+      return CreatedRide.fromJson(rideData);
     }
+    throw Exception('Failed to create ride (${response.statusCode})');
   }
 
   // ─── Get Ride ──────────────────────────────────────────────────────────────
@@ -431,12 +428,5 @@ class RideService {
       debugPrint('RideService: verifyDriverHelmet failed ($e)');
       return false;
     }
-  }
-
-  // ─── Helper ───────────────────────────────────────────────────────────────
-
-  String _generateOtp() {
-    final rng = DateTime.now().millisecondsSinceEpoch % 9000 + 1000;
-    return rng.toString();
   }
 }

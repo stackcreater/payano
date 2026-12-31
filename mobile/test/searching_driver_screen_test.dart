@@ -26,7 +26,7 @@ void main() {
       expect(heading.style?.color, const Color(0xFF0F172A));
 
       expect(find.text('Cancel Request'), findsOneWidget);
-      expect(find.byIcon(Icons.two_wheeler), findsOneWidget);
+      expect(find.byIcon(Icons.two_wheeler), findsNWidgets(2));
     });
   }
 }

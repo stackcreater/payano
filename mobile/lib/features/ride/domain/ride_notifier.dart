@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../shared/models/ride_model.dart';
 import '../../../shared/models/driver_model.dart';
@@ -67,7 +68,8 @@ final rideNotifierProvider = StateNotifierProvider<RideNotifier, RideState>((ref
 class RideNotifier extends StateNotifier<RideState> {
   final LocationService _locationService;
   final RideService _rideService;
-  Timer? _matchingTimer;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _rideSub;
+  Timer? _pollTimer;
 
   RideNotifier(this._locationService, this._rideService)
       : super(
@@ -136,121 +138,153 @@ class RideNotifier extends StateNotifier<RideState> {
 
     final finalFare = (rawFare - state.discountAmount).clamp(20.0, 5000.0);
 
-    final realUid = FirebaseAuth.instance.currentUser?.uid ?? 'usr_rider_1';
-
-    // Call REST backend POST /rides/create (or fallback to local creation if offline)
-    final createdRide = await _rideService.createRide(
-      passengerId: realUid,
-      passengerName: passengerName,
-      passengerPhone: passengerPhone,
-      pickupLat: state.pickup!.latitude,
-      pickupLng: state.pickup!.longitude,
-      pickupAddress: state.pickup!.address,
-      destinationLat: state.destination!.latitude,
-      destinationLng: state.destination!.longitude,
-      destinationAddress: state.destination!.address,
-      category: state.selectedCategory.id,
-    );
-
-    final newRide = RideModel(
-      id: createdRide.id,
-      passengerId: createdRide.passengerId.isNotEmpty ? createdRide.passengerId : 'usr_rider_1',
-      passengerName: passengerName,
-      passengerPhone: passengerPhone,
-      vehicleType: state.selectedCategory.type,
-      pickup: state.pickup!,
-      destination: state.destination!,
-      distanceKm: double.parse(distanceKm.toStringAsFixed(1)),
-      durationMinutes: double.parse(durationMins.toStringAsFixed(0)),
-      estimatedFare: double.parse(finalFare.toStringAsFixed(0)),
-      finalFare: double.parse(finalFare.toStringAsFixed(0)),
-      status: RideStatus.searching,
-      startOtp: createdRide.startOtp,
-    );
-
-    state = state.copyWith(
-      currentRide: newRide,
-      isLoading: false,
-    );
-
-    // Trigger Driver Searching Radar & Match Driver in 5 seconds (fallback matching)
-    _startDriverMatchingSimulation();
-  }
-
-  void _startDriverMatchingSimulation() {
-    _matchingTimer?.cancel();
-    _matchingTimer = Timer(const Duration(seconds: 4), () async {
-      if (state.currentRide == null || state.currentRide!.status != RideStatus.searching) return;
-
-      // Try to fetch a real online+available+approved driver from Firestore
-      DriverModel? realDriver;
+    String realUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (realUid.isEmpty) {
       try {
-        final snap = await FirebaseFirestore.instance
-            .collection('paakan')
-            .where('isOnline', isEqualTo: true)
-            .where('isAvailable', isEqualTo: true)
-            .limit(10)
-            .get()
-            .timeout(const Duration(seconds: 5));
+        const storage = FlutterSecureStorage();
+        realUid = (await storage.read(key: 'user_uid')) ?? '';
+      } catch (_) {}
+    }
+    if (realUid.isEmpty) {
+      state = state.copyWith(isLoading: false, errorMessage: 'Please log in to book a ride.');
+      return;
+    }
 
-        for (final doc in snap.docs) {
-          final data = Map<String, dynamic>.from(doc.data());
-          final vStatus = (data['verificationStatus'] ?? '').toString().trim().toLowerCase();
-          if (vStatus == 'approved' || vStatus == 'verified') {
-            data['id'] = doc.id;
-            realDriver = DriverModel.fromMap(data);
-            debugPrint('RideNotifier: Matched verified Paakan: ${realDriver.name}');
-            break;
-          }
-        }
-      } catch (e) {
-        debugPrint('RideNotifier: Firestore driver fetch failed: $e');
-      }
-
-      // Fallback generic driver if no real driver is online
-      final driver = realDriver ?? DriverModel(
-        id: 'drv_payano_fallback',
-        userId: 'usr_payano_fallback',
-        name: 'Payano Driver',
-        phone: '+919000000000',
-        isOnline: true,
-        latitude: state.pickup!.latitude + 0.003,
-        longitude: state.pickup!.longitude + 0.002,
-        vehicle: VehicleDetails(
-          vehicleType: 'Payano Moto',
-          registrationNumber: 'TN 30 AB 0000',
-          modelName: 'Honda Activa',
-          color: 'Blue',
-        ),
-        rating: 4.8,
-        totalRides: 100,
+    try {
+      // Call REST backend POST /rides/create
+      final createdRide = await _rideService.createRide(
+        passengerId: realUid,
+        passengerName: passengerName,
+        passengerPhone: passengerPhone,
+        pickupLat: state.pickup!.latitude,
+        pickupLng: state.pickup!.longitude,
+        pickupAddress: state.pickup!.address,
+        destinationLat: state.destination!.latitude,
+        destinationLng: state.destination!.longitude,
+        destinationAddress: state.destination!.address,
+        category: state.selectedCategory.id,
       );
 
-      final updatedRide = RideModel(
-        id: state.currentRide!.id,
-        passengerId: state.currentRide!.passengerId,
-        driverId: driver.id,
-        passengerName: state.currentRide!.passengerName,
-        passengerPhone: state.currentRide!.passengerPhone,
-        driverName: driver.name,
-        driverPhone: driver.phone,
-        driverProfileImage: driver.profileImage,
-        driverVehicle: driver.vehicle,
-        vehicleType: state.currentRide!.vehicleType,
-        pickup: state.currentRide!.pickup,
-        destination: state.currentRide!.destination,
-        distanceKm: state.currentRide!.distanceKm,
-        durationMinutes: state.currentRide!.durationMinutes,
-        estimatedFare: state.currentRide!.estimatedFare,
-        finalFare: state.currentRide!.finalFare,
-        status: RideStatus.driverArriving,
-        startOtp: state.currentRide!.startOtp,
+      final newRide = RideModel(
+        id: createdRide.id,
+        passengerId: createdRide.passengerId.isNotEmpty ? createdRide.passengerId : realUid,
+        passengerName: passengerName,
+        passengerPhone: passengerPhone,
+        vehicleType: state.selectedCategory.type,
+        pickup: state.pickup!,
+        destination: state.destination!,
+        distanceKm: double.parse(distanceKm.toStringAsFixed(1)),
+        durationMinutes: double.parse(durationMins.toStringAsFixed(0)),
+        estimatedFare: double.parse(finalFare.toStringAsFixed(0)),
+        finalFare: double.parse(finalFare.toStringAsFixed(0)),
+        status: RideStatus.searching,
+        startOtp: createdRide.startOtp,
       );
 
       state = state.copyWith(
-        currentRide: updatedRide,
-        assignedDriver: driver,
+        currentRide: newRide,
+        isLoading: false,
       );
+
+      // Listen for real Paakan driver acceptance (no simulated/automatic acceptance)
+      _listenForRealDriverAcceptance(createdRide.id);
+    } catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: 'Unable to create ride request: $e',
+      );
+    }
+  }
+
+  void _listenForRealDriverAcceptance(String rideId) {
+    _rideSub?.cancel();
+    _pollTimer?.cancel();
+
+    void handleRideSnapshot(Map<String, dynamic> data) {
+      if (state.currentRide == null) return;
+      final statusStr = (data['status'] ?? '').toString().trim().toUpperCase();
+      final driverId = (data['driverId'] ?? '').toString().trim();
+
+      if (statusStr == 'CANCELLED') {
+        cancelRide('Ride cancelled');
+        return;
+      }
+
+      if (driverId.isNotEmpty &&
+          (statusStr == 'DRIVER_ASSIGNED' ||
+              statusStr == 'ACCEPTED' ||
+              statusStr == 'DRIVER_ARRIVING' ||
+              statusStr == 'DRIVER_ARRIVED' ||
+              statusStr == 'TRIP_STARTED' ||
+              statusStr == 'TRIP_COMPLETED')) {
+        final vMap = data['driverVehicle'] is Map
+            ? Map<String, dynamic>.from(data['driverVehicle'] as Map)
+            : <String, dynamic>{};
+        final driver = DriverModel(
+          id: driverId,
+          userId: driverId,
+          name: (data['driverName'] ?? 'Payano Paakan').toString(),
+          phone: (data['driverPhone'] ?? '').toString(),
+          profileImage: (data['driverPhoto'] ?? '').toString(),
+          isOnline: true,
+          isAvailable: false,
+          vehicle: VehicleDetails.fromMap(vMap),
+          rating: (vMap['rating'] as num?)?.toDouble() ?? 5.0,
+        );
+
+        final mappedStatus = switch (statusStr) {
+          'DRIVER_ARRIVED' => RideStatus.driverArrived,
+          'TRIP_STARTED' => RideStatus.tripStarted,
+          'TRIP_COMPLETED' => RideStatus.tripCompleted,
+          _ => RideStatus.driverArriving,
+        };
+
+        final updatedRide = RideModel(
+          id: state.currentRide!.id,
+          passengerId: state.currentRide!.passengerId,
+          driverId: driver.id,
+          passengerName: state.currentRide!.passengerName,
+          passengerPhone: state.currentRide!.passengerPhone,
+          driverName: driver.name,
+          driverPhone: driver.phone,
+          driverProfileImage: driver.profileImage,
+          driverVehicle: driver.vehicle,
+          vehicleType: state.currentRide!.vehicleType,
+          pickup: state.currentRide!.pickup,
+          destination: state.currentRide!.destination,
+          distanceKm: state.currentRide!.distanceKm,
+          durationMinutes: state.currentRide!.durationMinutes,
+          estimatedFare: state.currentRide!.estimatedFare,
+          finalFare: (data['finalFare'] as num?)?.toDouble() ?? state.currentRide!.finalFare,
+          status: mappedStatus,
+          startOtp: (data['startOtp'] ?? state.currentRide!.startOtp).toString(),
+        );
+
+        state = state.copyWith(
+          currentRide: updatedRide,
+          assignedDriver: driver,
+        );
+      }
+    }
+
+    _rideSub = FirebaseFirestore.instance
+        .collection('rides')
+        .doc(rideId)
+        .snapshots()
+        .listen((snap) {
+      if (snap.exists && snap.data() != null) {
+        handleRideSnapshot(snap.data()!);
+      }
+    }, onError: (e) {
+      debugPrint('RideNotifier: Firestore ride listener warning: $e');
+    });
+
+    // Backend REST polling fallback in case Firestore listener is delayed
+    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) async {
+      final rideData = await _rideService.getRide(rideId);
+      if (rideData != null) {
+        handleRideSnapshot(rideData);
+      }
     });
   }
 
@@ -286,21 +320,25 @@ class RideNotifier extends StateNotifier<RideState> {
   }
 
   void cancelRide(String reason) {
-    _matchingTimer?.cancel();
+    _rideSub?.cancel();
+    _pollTimer?.cancel();
     if (state.currentRide != null) {
+      _rideService.updateRideStatus(state.currentRide!.id, 'CANCELLED');
       updateRideStatus(RideStatus.cancelled);
     }
     state = state.copyWith(clearRide: true);
   }
 
   void resetRide() {
-    _matchingTimer?.cancel();
+    _rideSub?.cancel();
+    _pollTimer?.cancel();
     state = state.copyWith(clearRide: true, destination: null);
   }
 
   @override
   void dispose() {
-    _matchingTimer?.cancel();
+    _rideSub?.cancel();
+    _pollTimer?.cancel();
     super.dispose();
   }
 }
